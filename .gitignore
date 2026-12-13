@@ -1,0 +1,16 @@
+# Lokale instellingen en caches
+.env
+.env.*
+!.env.example
+__pycache__/
+*.pyc
+.DS_Store
+
+# Automatische Blender-reservekopieën
+*.blend[0-9]*
+
+# Lokale renders en previews
+/tests/**/*.png
+/tests/**/*.gif
+/tests/**/*.mp4
+/tests/**/*.webp
