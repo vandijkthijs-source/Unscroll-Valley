@@ -1,12 +1,12 @@
 import { hex, hexKey, neighbor } from '../hex';
 import { itemAt, placeItem, stageOf, cellAt } from '../map';
-import { START_PROGRESS, deserializeProgress, forecast, liveWork, serializeProgress, settle, startRound, stopRound } from '../rest';
-import { BALANS, Blueprint, addBlueprint, blueprintFor, crews, moveForward, plannedMap, removeBlueprint, stageForWork, villagers, work } from '../tasks';
-import { field, okMap } from './helpers';
+import { START_PROGRESS, deserializeProgress, forecast, liveWork, queueMinutes, serializeProgress, settle, startRound, stopRound } from '../rest';
+import { BALANS, Blueprint, addBlueprint, blueprintFor, crews, moveForward, plannedMap, removeBlueprint, stageForWork, villagers, work, capacity, fill } from '../tasks';
+import { field, okMap, withPiles } from './helpers';
 
 const MIN = 60_000;
 const fire = hex(0, 0);
-const camp = () => okMap(placeItem(field(3), 'kampvuur', fire));
+const camp = () => okMap(placeItem(withPiles(field(3), [hex(3, -3), hex(-3, 3)]), 'kampvuur', fire));
 const house = (id: string, q: number, r: number): Blueprint => ({ id, kind: 'bouwen', type: 'lindenhuisje', q, r, rotation: 0, done: 0 });
 const chop = (id: string, q: number, r: number): Blueprint => ({ id, kind: 'kappen', type: 'linde', q, r, rotation: 0, done: 0 });
 
@@ -50,7 +50,7 @@ describe('uitvoeren', () => {
     // 10 werk = 5 minuten voor een ploeg van twee
     const res = work(map, 0, [chop('b1', 2, 0)], 5);
     expect(res.completed.map((d) => [d.bp.id, d.minute])).toEqual([['b1', 5]]);
-    expect(res.wood).toBe(BALANS.kappen.oogst);
+    expect(res.wood).toBe(BALANS.weghalen.boom.oogst);
     expect(itemAt(res.map, hex(2, 0))).toBeUndefined();
     expect(cellAt(res.map, hex(2, 0))?.stump?.type).toBe('linde');
   });
@@ -92,6 +92,89 @@ describe('uitvoeren', () => {
   });
 });
 
+describe('grond en alle soorten', () => {
+  it('legt water op gras en nieuw gras aan de rand, niet midden in het niets', () => {
+    const map = camp();
+    const water = blueprintFor({ kind: 'grond', ground: 'water' }, hex(-2, 1), 0, 'w', map);
+    const edge = blueprintFor({ kind: 'grond', ground: 'gras' }, hex(4, 0), 0, 'g', map);
+    const far = blueprintFor({ kind: 'grond', ground: 'gras' }, hex(9, 0), 0, 'f', map);
+    expect(addBlueprint(map, [], far)).toEqual({ reason: 'Leg grond aan de rand.' });
+    expect(addBlueprint(map, [], blueprintFor({ kind: 'grond', ground: 'gras' }, hex(-2, 1), 0, 'x', map))).toEqual({ reason: 'Hier is al gras.' });
+    const res = work(map, 0, [water, edge], 30);
+    expect(res.completed.map((d) => d.bp.id)).toEqual(['w', 'g']);
+    expect(cellAt(res.map, hex(-2, 1))?.terrain.kind).toBe('water');
+    expect(cellAt(res.map, hex(4, 0))?.terrain.kind).toBe('gras');
+  });
+
+  it('plant elke natuursoort en bouwt elk gebouw', () => {
+    const map = camp();
+    const keien = blueprintFor({ kind: 'planten', type: 'zwerfkeien' }, hex(-2, 1), 0, 'k', map);
+    expect(keien.type).toBe('zwerfkeien');
+    const molen = blueprintFor({ kind: 'bouwen', type: 'molen' }, hex(-2, -1), 0, 'm', map);
+    const res = work(map, 30, [keien, molen], 60);
+    expect(itemAt(res.map, hex(-2, 1))?.type).toBe('zwerfkeien');
+    expect(res.completed.map((d) => d.bp.id)).toContain('m');
+  });
+});
+
+describe('opslag', () => {
+  it('het vuur houdt 10 hout, elke stapel 30; meer gaat verloren', () => {
+    const bare = okMap(placeItem(field(3), 'kampvuur', fire));
+    expect(capacity(bare)).toBe(10);
+    // drie lindes kappen = 15 hout
+    let trees = bare;
+    for (const h of [hex(2, 0), hex(2, -1), hex(1, 1)]) trees = okMap(placeItem(trees, 'linde', h));
+    const chops = [chop('a', 2, 0), chop('b', 2, -1), chop('c', 1, 1)];
+    expect(work(trees, 0, chops, 30).wood).toBe(10);
+    const piles = withPiles(trees, [hex(3, -3)]);
+    expect(capacity(piles)).toBe(40);
+    expect(work(piles, 0, chops, 30).wood).toBe(15);
+    // eerst het vuur vol, dan de stapel
+    const f = fill(piles, 25);
+    expect([...f.values()]).toEqual([{ wood: 10, cap: 10 }, { wood: 15, cap: 30 }]);
+  });
+});
+
+describe('weghalen en paden', () => {
+  it('haalt struiken, bloemen, keien en stronken weg; alleen bomen en struiken geven hout', () => {
+    let map = camp();
+    map = okMap(placeItem(map, 'struweel_els', hex(2, 0)));
+    map = okMap(placeItem(map, 'zwerfkeien', hex(2, -1)));
+    const q = [
+      blueprintFor({ kind: 'kappen' }, hex(2, 0), 0, 'a', map),
+      blueprintFor({ kind: 'kappen' }, hex(2, -1), 0, 'b', map),
+    ];
+    expect(q.map((b) => b.type)).toEqual(['struweel_els', 'zwerfkeien']);
+    // 4 + 6 werk = 5 minuten voor één ploeg
+    const res = work(map, 0, q, 5);
+    expect(res.completed).toHaveLength(2);
+    expect(itemAt(res.map, hex(2, 0))).toBeUndefined();
+    expect(itemAt(res.map, hex(2, -1))).toBeUndefined();
+    expect(res.wood).toBe(BALANS.weghalen.struweel_els.oogst);
+  });
+
+  it('een stronk kun je ook weghalen; het kampvuur niet', () => {
+    let map = okMap(placeItem(camp(), 'linde', hex(2, 0)));
+    map = work(map, 0, [chop('a', 2, 0)], 5).map;
+    expect(cellAt(map, hex(2, 0))?.stump).toBeDefined();
+    const stump = blueprintFor({ kind: 'kappen' }, hex(2, 0), 0, 'b', map);
+    expect(stump.type).toBeUndefined();
+    expect('queue' in addBlueprint(map, [], stump)).toBe(true);
+    expect(cellAt(work(map, 0, [stump], 2).map, hex(2, 0))?.stump).toBeUndefined();
+    expect('reason' in addBlueprint(map, [], blueprintFor({ kind: 'kappen' }, fire, 0, 'c', map))).toBe(true);
+  });
+
+  it('paden: op gras, niet dubbel, ook na weghalen van een struik', () => {
+    let map = okMap(placeItem(camp(), 'veldbloemen', hex(2, 0)));
+    const p1 = blueprintFor({ kind: 'pad' }, hex(-1, 1), 0, 'p1', map);
+    const res = work(map, 0, [p1], 2);
+    expect(cellAt(res.map, hex(-1, 1))?.path).toBeTruthy();
+    expect('reason' in addBlueprint(res.map, [], blueprintFor({ kind: 'pad' }, hex(-1, 1), 0, 'p2', res.map))).toBe(true);
+    const clear = [blueprintFor({ kind: 'kappen' }, hex(2, 0), 0, 'k', map)];
+    expect('queue' in addBlueprint(map, clear, blueprintFor({ kind: 'pad' }, hex(2, 0), 0, 'p3', map))).toBe(true);
+  });
+});
+
 describe('rustronde met schaduwen', () => {
   const withTrees = () => {
     let map = camp();
@@ -99,14 +182,15 @@ describe('rustronde met schaduwen', () => {
     return map;
   };
 
-  it('afronden: taken af, hout erbij, rij korter; zonder rij gaat de ploeg sprokkelen', () => {
+  it('afronden: taken af, hout erbij, rij korter; zonder taak spaart de ploeg energie', () => {
     const map = withTrees();
     const p = { ...START_PROGRESS, blueprints: [chop('a', 2, 0)], nextBlueprint: 2 };
     const r = settle(startRound(p, 0, 15), map, 15 * MIN);
     expect(r.progress.blueprints).toEqual([]);
-    // 5 min kappen = 5 hout, 10 min sprokkelen = 10 hout
-    expect(r.progress.wood).toBe(15);
-    expect(r.progress.result).toMatchObject({ energy: 30, wood: 15, completed: [{ kind: 'kappen', type: 'linde' }] });
+    // 5 min kappen = 5 hout; focustijd telt los daarvan volledig: 15 minuten erbij
+    expect(r.progress.wood).toBe(5);
+    expect(r.progress.energy).toBe(15);
+    expect(r.progress.result).toMatchObject({ energy: 15, wood: 5, stored: 15, completed: [{ kind: 'kappen', type: 'linde' }] });
     expect(r.progress.result!.cuts![0].anchor).toEqual(hex(2, 0));
   });
 
@@ -134,9 +218,24 @@ describe('rustronde met schaduwen', () => {
 
   it('voorspelling voor de rustcirkel', () => {
     const f = forecast({ ...START_PROGRESS, blueprints: [chop('a', 2, 0)] }, withTrees(), 25);
-    expect(f.energy).toBe(50);
+    expect(f.energy).toBe(25);
     expect(f.completed.map((d) => d.minute)).toEqual([5]);
-    expect(f.wood).toBe(25);
+    expect(f.wood).toBe(5);
+    expect(f.stored).toBe(25);
+  });
+
+  it('opgespaarde energie maakt taken de volgende ronde meteen af', () => {
+    const map = withTrees();
+    const p = { ...START_PROGRESS, energy: 25, blueprints: [chop('a', 2, 0), chop('b', 2, -1)] };
+    // 20 werk aan kappen: de energie doet alles in de eerste minuut, daarna sparen ze weer
+    const f = forecast(p, map, 5);
+    expect(f.completed.map((d) => d.minute)).toEqual([1, 1]);
+    expect(queueMinutes(p, map)).toBe(1);
+    const r = settle(startRound(p, 0, 5), map, 5 * MIN);
+    expect(r.progress.blueprints).toEqual([]);
+    // focustijd telt precies: 25 gespaard + 5 gefocust
+    expect(r.progress.energy).toBe(25 + 5);
+    expect(deserializeProgress(serializeProgress(r.progress)).energy).toBe(r.progress.energy);
   });
 
   it('schaduwen worden bewaard', () => {

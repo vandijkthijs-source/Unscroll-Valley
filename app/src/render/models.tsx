@@ -1,3 +1,8 @@
+import { grainOnDisplay, stockedBread } from './baking';
+import { fieldBoundary } from '../core/grain';
+import { cropHeight, stockedGrain } from './grain';
+import { campfireModel } from './campfire';
+import { stockedFish } from './fishing';
 import { useFrame, useLoader } from '@react-three/fiber';
 import { useMemo, useRef, useSyncExternalStore } from 'react';
 import * as THREE from 'three';
@@ -9,6 +14,7 @@ import { bridgeWorkSide } from '../core/meeting';
 import { Hex, hexToPoint, pointToHex } from '../core/hex';
 import { Placed, StadMap, stageOf } from '../core/map';
 import { previewStage, showsWork, subscribeBuildPreview } from './buildPreview';
+import { crewState, subscribeWork } from './work';
 import { doorOpen, entrance, houseWithDoor } from './doors';
 import { MODEL_FILES, MODEL_META, ModelName } from './models.generated';
 
@@ -21,7 +27,7 @@ export function useModel(name: ModelName): GLTFResult {
 const prepared = new WeakSet<THREE.Object3D>();
 
 /** Schaduwen aan en materialen iets matter, één keer per geladen model. */
-function prepare(root: THREE.Object3D): THREE.Object3D {
+function prepare<T extends THREE.Object3D>(root: T): T {
   if (prepared.has(root)) return root;
   root.traverse((o) => {
     const mesh = o as THREE.Mesh;
@@ -105,6 +111,18 @@ export function ItemModel({ type, ghost, phase, item, map }: { map?: StadMap; it
   const subscribe = subscribeBuildPreview;
   const preview = useSyncExternalStore(subscribe, () => (item ? previewStage(item.id) : null));
   const shown = item && def.stages ? (preview ?? stageOf(item)) : null;
+  // in het spel werkt de ploeg alleen als de bewoners er echt naartoe gelopen zijn (render/work.ts)
+  const crew = useSyncExternalStore(subscribeWork, () => crewState(item?.id));
+  // ▶ Bekijk bouwen is een demo: daar werkt de ploeg altijd
+  const boundary = type === 'graanakker' && item && map ? fieldBoundary(map, item) : 63 | (1 << 10);
+  const fieldAngle = type === 'graanakker' && item ? -item.rotation * Math.PI / 3 : 0;
+  const breadCount = item?.food?.brood ?? 0;
+  const grainCount = item?.food?.graan ?? 0;
+  const fishCount = item?.food?.vis ?? 0;
+  const working = !item || !def.work || shown === null ? false
+    : preview !== null ? showsWork(item, shown, true)
+    : crew === 'vrij' ? showsWork(item, shown, false)
+    : crew === 'hier' && showsWork(item, shown, true);
   const gltf =
     shown !== null
       ? all[shown]
@@ -113,8 +131,23 @@ export function ItemModel({ type, ghost, phase, item, map }: { map?: StadMap; it
         : all[0];
   const rig = useMemo(() => {
     const src = prepare(gltf.scene);
+    const base = type === 'kampvuur' ? campfireModel(src) : src;
     const entry = entrance(type);
-    const obj = ghost ? ghostOf(src).clone(true) : entry ? houseWithDoor(src, entry) : src.clone(true);
+    const obj = ghost ? ghostOf(base).clone(true) : entry ? houseWithDoor(base, entry) : base.clone(true);
+    if (type === 'graanakker') {
+      // De rijen lopen door, ook als het hek van een buur andersom staat.
+      obj.rotation.y = fieldAngle;
+      obj.traverse(o => {
+        const part = /^(Hek|Paal)_([0-5])_/.exec(o.name);
+        if (!part) return;
+        const bit = 1 << Number(part[2]);
+        o.visible = !!(boundary & bit) && (part[1] === 'Paal' || !(boundary & (bit << 6)));
+      });
+    }
+    const grain = grainCount ? stockedGrain(grainCount) : undefined;
+    if (grain) obj.add(grain);
+    if (breadCount) obj.add(stockedBread(breadCount));
+    if (fishCount) obj.add(stockedFish(fishCount));
     const hinge = obj.getObjectByName('Deurscharnier');
     // kampvuur: vlammen flakkeren elk op een eigen ritme om hun voet
     const flames: { node: THREE.Object3D; base: THREE.Vector3; turn: number; seed: number }[] = [];
@@ -123,9 +156,15 @@ export function ItemModel({ type, ghost, phase, item, map }: { map?: StadMap; it
         flames.push({ node: o, base: o.scale.clone(), turn: o.rotation.y, seed: flames.length * 2.1 + (phase ?? 0) });
       }
     });
-    return { obj, flames, hinge };
-  }, [gltf, ghost, phase, type]);
+    const crop = type === 'graanakker' ? obj.getObjectByName('Gewas_graan_rijp') : undefined;
+    return { obj, flames, hinge, crop, grain };
+  }, [gltf, ghost, phase, type, fishCount, grainCount, breadCount, fieldAngle, boundary]);
   useFrame(({ clock }, dt) => {
+    if (rig.grain && item) {
+      const shown = grainOnDisplay(item);
+      rig.grain.children.forEach((bundle, i) => { bundle.visible = i < shown; });
+    }
+    if (rig.crop && item) rig.crop.scale.setY(cropHeight(item));
     if (rig.hinge && item) {
       const target = doorOpen(item) ? Math.PI * 0.53 : 0;
       rig.hinge.rotation.set(0, THREE.MathUtils.damp(rig.hinge.rotation.y, target, 11, dt), 0);
@@ -142,7 +181,7 @@ export function ItemModel({ type, ghost, phase, item, map }: { map?: StadMap; it
     <group scale={def.scale ?? 1}>
       <primitive object={rig.obj} />
       {type === 'molen' && <Wieken ghost={ghost} phase={phase} />}
-      {item && def.work && shown !== null && showsWork(item, shown, preview !== null) && (
+      {item && def.work && working && (
         type === 'brug' && map ? (
           <BridgeCrew map={map} item={item} phase={phase ?? 0} />
         ) : <WorkCrew model={def.work.model as ModelName} phase={phase ?? 0} />

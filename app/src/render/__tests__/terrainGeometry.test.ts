@@ -227,7 +227,7 @@ describe('geometrie van bijzondere plekken', () => {
       for (let i = 0; i < m.color.length; i += 3) out.add(m.color.slice(i, i + 3).join(','));
       return out;
     };
-    for (const h of [hex(-1, 0), hex(-1, 1)]) expect([...colorsOf(h)]).toEqual([soil.join(',')]);
+    for (const h of [hex(-1, 0), hex(-1, 1)]) expect(colorsOf(h).has(soil.join(','))).toBe(false);
     expect(colorsOf(C).has(soil.join(','))).toBe(true);
     expect(colorsOf(hex(1, 0)).has(soil.join(','))).toBe(false);
   });
@@ -282,4 +282,17 @@ describe('geometrie van bijzondere plekken', () => {
     }
     expect(land.triangleCount).toBeGreaterThan(1000);
   });
+});
+
+it.each(DIRS)('voedselkraam stand %i sluit ook op één enkel zijpad aan', rotation => {
+  const base = okMap(placeItem(field(2), 'voedsel', C, rotation));
+  for (const d of DIRS) {
+    const n = neighbor(C, d);
+    const map = okMap(placePath(base, n));
+    const top = (h: Hex) => vertices(cellMesh(map, h).land).filter(p => Math.abs(p.h - PATH_HEIGHT) < EPS);
+    const mine = onBoundary(top(C), C, d);
+    expect(mine.size).toBe(2);
+    expect([...mine].sort()).toEqual([...onBoundary(top(n), n, opposite(d))].sort());
+    expect(onBoundary(top(C), C, opposite(d)).size).toBe(0);
+  }
 });

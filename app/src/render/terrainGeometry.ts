@@ -273,10 +273,10 @@ export function armEnd(bank: number, d: Dir): number {
   return hasDir(bank, d) ? BANK[0].d - 0.008 : 0.5;
 }
 
-function pathNetwork(out: MeshData, frame: CellFrame, mask: number, start: number, isolated: boolean, blendIntoSoil = false) {
+function pathNetwork(out: MeshData, frame: CellFrame, mask: number, start: number, isolated: boolean, blendIntoSoil = false, tint?: string) {
   const layers: [number, number, Rgb][] = [
-    [PATH_HALF_WIDTH + PATH_BORDER, PATH_HEIGHT - 0.002, linear(PALETTE.oogst7)],
-    [PATH_HALF_WIDTH, PATH_HEIGHT, linear(PALETTE.oogst8)],
+    [PATH_HALF_WIDTH + PATH_BORDER, PATH_HEIGHT - 0.002, linear(tint ?? PALETTE.oogst7)],
+    [PATH_HALF_WIDTH, PATH_HEIGHT, linear(tint ?? PALETTE.oogst8)],
   ];
   for (const [half, h, col] of layers) {
     if (isolated) {
@@ -346,6 +346,11 @@ export function buildCell(map: StadMap, h: Hex, land: MeshData, water: MeshData)
     if (def(item).yard && hexKey(item.anchor) === hexKey(h)) {
       yard(land, frame);
       const mask = pathMask(map, h);
+      // De open kraam heeft rondom toegang, ook zonder pad aan de voorkant.
+      if (item.type === 'voedsel') {
+        pathNetwork(land, frame, mask, .245, false, true);
+        return;
+      }
       const door = rotateDir(def(item).connectors[0] ?? 0, item.rotation);
       // Deurpad tot de rand bij een aansluiting, anders een stoepje.
       if (hasDir(mask, door)) {
@@ -361,6 +366,21 @@ export function buildCell(map: StadMap, h: Hex, land: MeshData, water: MeshData)
     const mask = pathMask(map, h);
     pathNetwork(land, frame, mask, 0, mask === 0);
   }
+}
+
+/**
+ * Voorvertoning van paden (render/PathPreview.tsx): het padennet van deze tegels zoals het in `map`
+ * zou liggen. Met `mask` alleen die armen (knippen), met `tint` in een eigen kleur.
+ */
+export function buildPathGhost(map: StadMap, cells: readonly { h: Hex; mask?: number; tint?: string }[]): MeshData {
+  const out = new MeshData();
+  for (const { h, mask, tint } of cells) {
+    if (!cellAt(map, h)?.path) continue;
+    const frame: CellFrame = { center: hexToPoint(h), bank: bankMask(map, h) };
+    const m = mask ?? pathMask(map, h);
+    pathNetwork(out, frame, m, mask === undefined ? 0 : 0.06, mask === undefined && m === 0, false, tint);
+  }
+  return out;
 }
 
 export function buildTerrain(map: StadMap): TerrainBuffers {

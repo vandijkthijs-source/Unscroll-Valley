@@ -7,7 +7,27 @@ Je kunt onbeperkt bouwen: er zijn geen budgetten en geen focuspunten.
 Nieuwe spelers beginnen in het boskamp aan de rivier. De laatste opgeslagen kaart krijgt voorrang. Via ☰ → Boskamp kun je ook opnieuw beginnen. Verbind een open kant van het kampvuur via een pad met een deur om de bewoners te laten wandelen.
 
 De browserroute `/?boskamp=1` opent het boskamp met ingeklapt bouwmenu en een aparte automatische opslag. De normale route houdt de bestaande kaart.
-In het startscenario (`/?boskamp=1`) staat onderin het rustpaneel: kies een rusttijd, eventueel een bouwplan, en rust. Elke afgemaakte minuut is 1 hout; met een project gaat het hout de steiger in, de rest naar de stapel. Vroeg stoppen levert niets op. **snel** maakt van een minuut een seconde om te testen. Regels in `src/core/rest.ts`.
+Vers beginnen bij alleen het kampvuur: `/?boskamp=1&nieuw=1` (wist de boskamp-opslag en rustvoortgang).
+In het startscenario (`/?boskamp=1`) speel je de rustlus:
+1. **Plannen:** zet schaduwen neer: een huisje, een pad (slepen), iets om weg te halen (boom, struik, bloemen, kei of stronk), een boom om te planten of nevel om te verkennen. De volgorde is de wachtrij.
+2. **Rusten:** draai de rustcirkel en tik op het vuur. Werk = minuten × bewoners. Ploegen van twee werken de rij af, en een ploeg zonder taak sprokkelt hout.
+3. **Kijken:** de bewoners lopen naar hun taak, en bij een bouwplek neemt de werkanimatie het over.
+
+Vroeg stoppen houdt alleen wat af is. **snel** maakt van een minuut een seconde, om te testen.
+
+### Waar zit wat (rusten en taken)
+| Wat | Bestand |
+| --- | --- |
+| Prijzen, bewoners, taaksoorten (één tabel) | `src/core/tasks.ts` → `BALANS`, `TASKS` |
+| Houtopslag per vuur/stapel | `BALANS.opslag`, `storage`/`fill` in `src/core/tasks.ts`; beeld in `src/ui/Stock.tsx` |
+| Ronde, afrekenen, stoppen, opslag, bouwplannen | `src/core/rest.ts` |
+| Route van de ploeg naar een taak | `src/core/workRoute.ts` |
+| Toestand: laden, klok, schaduwen, live kaart | `src/state/useRest.ts` |
+| Schaduwen in 3D | `src/render/Blueprints.tsx` |
+| Wie waar werkt, werkanimatie pas bij aankomst | `src/render/work.ts`, `followWork` in `src/render/Walkers.tsx` |
+| Paneel, rustcirkel, plannen, nummertjes | `src/ui/RestPanel.tsx`, `RestDial.tsx`, `PlanBar.tsx`, `BlueprintBadges.tsx` |
+
+Een nieuwe taak voeg je toe met een regel in `TASKS`, een prijs in `BALANS`, een knop in `PlanBar.tsx` en eventueel een voorvertoning in `previewTool` (`useRest.ts`). Tests staan in `src/core/__tests__/tasks.test.ts`.
 
 In de ontwikkelversie sturen **Praat** en **Kampvuur** de twee bewoners naar een gezamenlijke plek of naar twee zitstammen. Voor deze opdrachten mogen ze vrij gras en bruggen gebruiken. Na vier spreekbeurten keren ze terug naar hun vertrekpunt. Een volgende opdracht kan de vorige onderbreken.
 
@@ -23,7 +43,7 @@ Alle gebruikte native modules (expo-gl, expo-asset, async-storage) zitten in Exp
 
 ## Bedienen
 
-Een geplaatste boom groeit in 15 seconden. Selecteer een boom en tik op 🌱 om het planten en groeien opnieuw te bekijken of op ▶ voor de houtkap. Beide voorbeelden laten de opgeslagen boom en houtvoorraad intact.
+De bewoners lopen naar de boom. Na aankomst duurt de aanplant met groei 15 seconden. Bij aanplant en houtkap lopen ze vanaf hun eindpositie terug. Zonder bereikbare werkplek speelt alleen de boomanimatie. Selecteer een boom en tik op 🌱 om het planten en groeien opnieuw te bekijken of op ▶ voor de houtkap. Beide voorbeelden laten de opgeslagen boom en houtvoorraad intact.
 
 | Gereedschap | Eén vinger | Tikken |
 | --- | --- | --- |
@@ -44,7 +64,7 @@ Een geplaatste boom groeit in 15 seconden. Selecteer een boom en tik op 🌱 om 
 
 - **Grond** kan overal; de kaart is onbegrensd.
 - **Paden** liggen alleen op gras, niet onder een item. Ze sluiten automatisch aan op andere paden, op een deur en op de landhoofden van een brug.
-- **Gebouwen en natuur** staan op gras, niet op een pad en niet op een andere bezette hex. De graanakker beslaat drie hexen. Een pad sluit aan op de opening in het hek van de graanakker, maar de bewoners lopen de akker niet in.
+- **Gebouwen en natuur** staan op gras, niet op een pad en niet op een andere bezette hex. De graanakker beslaat één hex. Aangrenzende akkers delen een buitenhek. Tik op Zaaien voor zaaigrond, kiemen, groen graan en rijpe aren. De bewoners leggen twee schoven in de middelste kist van de voedselkraam. Er zijn maximaal zes schoven zichtbaar. De teller toont de hele voorraad. Zonder bereikbare voedselkraam blijft het graan staan tot je Oogsten kiest. Een pad sluit aan op de opening in het hek van de graanakker, maar de bewoners lopen de akker niet in.
 - **Een brug** ligt op water en heeft aan beide kanten land nodig. Die landhoofden moeten vrij blijven.
 - **Water** kan niet onder een pad, een item of een landhoofd.
 - Een **oever** ontstaat vanzelf aan elke landkant van het water. De **aarden zijkant** ontstaat vanzelf aan de rand van de kaart.
@@ -72,17 +92,39 @@ tools/         Blender-scripts voor de export en de pictogrammen
 
 Paden, oevers, water en randen worden procedureel opgebouwd uit de buurmaskers. Het oeverprofiel en de kleuren komen uit de grastegels en V2-materialen van de Molenwaard. Zo sluit elk van de 64 combinaties naadloos aan, ook combinaties die in Blender niet als losse tegel bestaan.
 
+## Grote kaarten
+
+Open `/?boskamp=1&fps=1` voor de FPS-teller op web. Vergelijk het stilstaande kamp, schuiven, draaien en het hele overzicht. De 3D-resolutie daalt na twee seconden onder 50 fps en stijgt weer na acht seconden vanaf 58 fps. Bij een stilstaande camera worden schaduwen ongeveer 30 keer per seconde bijgewerkt.
+
+`node tools/bench-map.mjs` vergelijkt de tekenopdrachten en driehoeken van het bos, het kampvuur en de opbouw van terrein bij één nieuw pad. Deze meting draait zonder GPU. De grond bestaat uit delen van 7 × 7 met buurcontrole voor aansluitende paden en oevers. De vaste natuurmodellen gebruiken effen materiaalkleuren die in de geometrie worden gezet.
+
+## Brood bakken
+
+Tik op de molen en kies **Brood bakken**. Houd de tegel voor de deur en een toegang tot de open voedselkraam vrij. De bewoners halen twee schoven uit de middelste kist, malen binnen, bakken in de steenoven en leggen twee broden in de rechterkist. De voorraad wordt bij aflevering bijgewerkt. Bij afbreken blijft het graan beschikbaar.
+
+De route staat in `src/core/baking.ts` en de bewegingen in `src/render/baking.ts`. De spelmodellen komen uit `art/molen/De_Zwaluw_v06.blend` en `art/Stadje_Voedsel_v03.blend`. Exporteer met `npm run export-assets -- molen voedsel`. De Blender-studie v07 toont de spelroute uit `node tools/brood-preview.mjs` op 24 fps.
+
+## Vissen
+
+Plaats een Voedselkraam op gras via Gebouwen (10 energie in het boskamp). Tik op de kraam en kies Vissen. Het duo vist aan een vrije oever en legt de vissen om de beurt in de kist. Houd een buurvak vrij voor de aanloop. Paden sluiten aan alle zes kanten aan. Een kaartwijziging kan de tocht afbreken. De voorraad per kraam blijft bewaard in de kaart. De bessenvoorraad staat hier los van.
+
+De animatie gebruikt de skeletten van de bewoners in `src/render/fishing.ts`. De kraam komt uit `../art/Stadje_Voedsel_v03.blend`. Exporteer opnieuw met `npm run export-assets -- voedsel`.
+
 ## Assets opnieuw exporteren
 
-Pas je in Blender iets aan, voer dan uit:
+Sla de Blender-bron op en voer vanuit `app/` uit.
 
 ```bash
-npm run export-assets
+npm run export-assets -- sprokkelhut
 ```
 
-Het kampvuur komt uit `../art/Stadje_Kampvuur_v04.blend`. De studietegel blijft in Blender. De app tekent gras, betreden aarde en aansluitende paden in `terrainGeometry.ts`. De bewoners gebruiken het skelet van Teun. `resident.ts` past de kapsels, kleding en ogen aan. `doors.ts` splitst de draaideuren uit de gevels en verhoogt de molendeur in de app. Controleer na een wijziging in de bronmodellen de materiaalnamen en kozijnmaten.
+Dit laadt alleen de gekozen collectie, bundelt het huis en de deur apart, schrijft de GLB en `src/render/models.generated.ts`, rendert het menupictogram en test de doorgangen met Three.js. Bekijk `assets/icons/sprokkelhut.png` en plaats het huis via Gebouwen. Bij een nieuwe bronversie pas je `BRON` aan in `tools/huizen.py`.
 
-Dit exporteert uit `../art/Stadje_Molenwaard_v03.blend` elk gebouw en natuurobject als GLB naar `assets/models/`, gecentreerd op zijn hex en met de deur naar richting 0. Het schrijft ook `src/render/models.generated.ts` en rendert de menupictogrammen naar `assets/icons/`. Alleen het Lindenhuisje opnieuw exporteren: zet `-- lindenhuisje` achter het blender-commando (en `-- lindenhuisje` achter `render_icons.py` voor het pictogram). Een nieuw object voeg je toe in `ASSETS` in `tools/export_assets.py`, in `ITEMS` in `tools/render_icons.py` en in `src/core/catalog.ts`.
+Voor een vergelijkbaar huis voeg je de collectie toe aan `HUIZEN`. Gebruik een gelijknamig anker op maaiveld, voorgevel naar −Y en een gesloten deur op frame 1 onder een object met naam eindigend op Deurscharnier. Registreer het huis in `src/core/catalog.ts` en `src/ui/icons.ts`. Controleer de deurmaten in `src/render/doors.ts`, prijs in `src/state/energy.ts` en bewoners in `src/core/tasks.ts`.
+
+Andere groepen zijn `lindenhuisje`, `kampvuur` en `houtstapel` (bestaand pictogram). Zonder groepsnaam exporteert het script ook de basisobjecten van Molenwaard v03 en de terreinpictogrammen.
+
+Het kampvuur komt uit `../art/Stadje_Kampvuur_v05.blend`. De studietegel blijft in Blender. De app tekent gras, betreden aarde en aansluitende paden in `terrainGeometry.ts`. De bewoners gebruiken het skelet van Teun. `resident.ts` past de kapsels, kleding en ogen aan. `doors.ts` splitst de draaideuren uit de gevels en verhoogt de molendeur in de app. Controleer na een wijziging in de bronmodellen de materiaalnamen en kozijnmaten.
 
 ## Testen
 

@@ -81,8 +81,10 @@ export function previewStage(id: string): number | null {
 export function showsWork(item: Pick<Placed, 'type' | 'stage'>, shown: number, previewing: boolean): boolean {
   const d = ITEMS[item.type];
   if (!d.work) return false;
-  // tijdens het afspelen werken ze tot het huis af is; anders alleen in de werkfases
-  return previewing ? shown < (d.ready ?? 0) : d.work.stages.includes(shown);
+  // tijdens het afspelen werken ze tot het huis af is (of tijdens het uitbouwen); anders alleen in de werkfases
+  const ready = d.ready ?? 0;
+  const last = (d.stages?.length ?? 1) - 1;
+  return previewing ? shown < ready || (shown > ready && shown < last) : d.work.stages.includes(shown);
 }
 
 /** Alleen voor tests. */

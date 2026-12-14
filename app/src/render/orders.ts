@@ -63,11 +63,23 @@ function beside(center: THREE.Vector3, toward: THREE.Vector3, offset: number) {
     center.z + 0.38 * Math.cos(a) - offset * Math.sin(a));
 }
 
+/** Tegel waar een bewoner nu staat. */
+export function standingOn(p: Participant): Hex {
+  return pointToHex({ u: p.group.position.x, v: -p.group.position.z });
+}
+
 export function assignOrder(map: StadMap, pair: [Participant, Participant], order: Order) {
-  const positions = pair.map(p => p.group.position);
-  const start = (p: THREE.Vector3) => pointToHex({ u: p.x, v: -p.z });
-  const routes = meetingRoutes(map, [start(positions[0]), start(positions[1])], order);
+  const routes = meetingRoutes(map, [standingOn(pair[0]), standingOn(pair[1])], order);
   if (!routes) return false;
+  return assignRoutes(map, pair, routes);
+}
+
+/**
+ * Stuur het duo langs deze routes. Met `face` gaan ze naast elkaar staan met hun gezicht
+ * naar die tegel (werken aan een taak, zie render/work.ts); anders tegenover elkaar.
+ */
+export function assignRoutes(map: StadMap, pair: [Participant, Participant], routes: Hex[][], face?: Hex) {
+  const positions = pair.map(p => p.group.position);
   const h = routes[0][routes[0].length - 1];
   const center = centerOf(map, h);
   const camp = itemAt(map, h);
@@ -78,7 +90,14 @@ export function assignOrder(map: StadMap, pair: [Participant, Participant], orde
   const side = new THREE.Vector3(Math.cos(forward), 0, -Math.sin(forward));
   const laneSign = positions[0].clone().sub(positions[1]).dot(side) < 0 ? -1 : 1;
   const yaw = shared ? forward - laneSign * Math.PI / 2 : bearing(approaches[0], approaches[1]);
-  const goals: Target[] = camp ? campSeats(h, camp.rotation) : [yaw, yaw + Math.PI].map(a => ({
+  const facing = face && centerOf(map, face);
+  const toward = facing && bearing(center, facing);
+  const goals: Target[] = camp ? campSeats(h, camp.rotation) : toward !== undefined ? [-1, 1].map(s => ({
+    feet: center.clone()
+      .addScaledVector(new THREE.Vector3(Math.sin(toward), 0, Math.cos(toward)), 0.16)
+      .addScaledVector(new THREE.Vector3(Math.cos(toward), 0, -Math.sin(toward)), 0.11 * s),
+    height: 0, yaw: toward,
+  })) : [yaw, yaw + Math.PI].map(a => ({
     feet: center.clone().addScaledVector(new THREE.Vector3(Math.sin(a), 0, Math.cos(a)), -0.15),
     height: 0, yaw: a,
   }));

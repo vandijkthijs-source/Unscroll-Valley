@@ -95,7 +95,8 @@ export function isOpen(map: StadMap, h: Hex, d: Dir): boolean {
     if (hexKey(item.anchor) !== hexKey(h)) return false;
     return connectorsOf(item).includes(d);
   }
-  return cell.path;
+  if (!cell.path) return false;
+  return cell.links === undefined || (cell.links & (1 << d)) !== 0;
 }
 
 /** Twee hexen zijn verbonden als ze allebei naar elkaar open zijn. */

@@ -1,11 +1,13 @@
-# Stadje – taken en wachtrij (voorstel)
+# Stadje – taken en wachtrij
+
+Status 13-12: gebouwd. Je zet eerst alles als schaduw neer; tijdens het rusten maken de bewoners het echt. Code: zie app/README.md, Waar zit wat.
 
 Rusten levert geen hout meer op, maar **werk**: de tijd dat de bewoners zelf aan de slag gaan.
 
 ## Werk
 - Een ronde levert per bewoner evenveel werkminuten op als je rust. 25 minuten rust met 2 bewoners is 50 werkminuten.
 - Meer bewoners betekent meer werk per ronde. Een af Lindenhuisje geeft 2 bewoners erbij.
-- Vroeg stoppen levert nog steeds niets op. Een taak die half af is, houdt zijn voortgang.
+- Vroeg stoppen: wat af is blijft af; half werk en gesprokkeld hout van die ronde vervallen. Wat na een hele ronde half af is, houdt zijn voortgang.
 
 ## Taken
 Elke taak kost werk en heeft soms grondstof nodig.

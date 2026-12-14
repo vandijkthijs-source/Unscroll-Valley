@@ -1,3 +1,4 @@
+import { emptyFood, storeFood } from '../core/fishing';
 /**
  * Toestand van de bouwsandbox: kaart, gereedschap, ongedaan maken en meldingen.
  * Een pure reducer, zodat alles zonder weergave te testen is.
@@ -8,13 +9,16 @@ import { Hex, hexKey } from '../core/hex';
 import {
   Result,
   advanceStage,
+  connectorsOf,
   StadMap,
   WATER,
   cellAt,
   def,
   grass,
   itemAt,
+  moveItem,
   placeItem,
+  removePath,
   placePath,
   removeItem,
   removeTop,
@@ -22,6 +26,36 @@ import {
   setTerrain,
 } from '../core/map';
 import { findRoute } from '../core/routes';
+import { TileChange, addJob, doomed, jobTo, workJob } from '../core/jobs';
+import { dirTo, hexLine, linkDoors } from '../core/paths';
+import { connects } from '../core/autotile';
+
+/**
+ * Pad verlengen naar `at`: de tegels ertussen in een rechte lijn. Tik je op een gebouw of brug,
+ * dan stopt het pad ervoor (de deur sluit vanzelf aan). Geeft de tegels, of waarom het niet kan.
+ */
+export function pathPlan(map: StadMap, from: Hex, at: Hex): { tiles: Hex[]; done: boolean; door?: Hex } | { reason: string } {
+  if (hexKey(from) === hexKey(at)) return { tiles: [], done: true };
+  const target = itemAt(map, at);
+  // naar een gebouw: tot de tegel voor zijn deur (de anker-tegel), en alleen aan de deurkant
+  const end = target ? target.anchor : at;
+  const line = hexLine(from, end);
+  const tiles = target ? line.slice(0, -1) : line;
+  if (target) {
+    const last = tiles[tiles.length - 1] ?? from;
+    const d = dirTo(target.anchor, last);
+    if (d === null || !connectorsOf(target).includes(d)) {
+      return { reason: def(target).walk === 'nee' ? 'Hier kun je geen pad op aansluiten.' : 'De deur zit aan een andere kant. Leg het pad ernaartoe.' };
+    }
+  }
+  for (const h of tiles) {
+    const cell = cellAt(map, h);
+    if (!cell) return { reason: 'Hier is geen grond.' };
+    if (cell.terrain.kind !== 'gras') return { reason: 'Een pad kan niet over water. Bouw eerst een brug.' };
+    if (itemAt(map, h)) return { reason: 'Er staat iets in de weg. Tik een tegel ervoor aan.' };
+  }
+  return { tiles, done: !!target, door: target?.anchor };
+}
 
 export type Tool =
   | { readonly kind: 'kijk' }
@@ -31,7 +65,20 @@ export type Tool =
   | { readonly kind: 'gum' }
   | { readonly kind: 'draai' }
   | { readonly kind: 'route' }
-  | { readonly kind: 'item'; readonly type: ItemTypeId };
+  | { readonly kind: 'item'; readonly type: ItemTypeId }
+  /** Een bestaand item oppakken en ergens anders neerzetten. */
+  | { readonly kind: 'verplaats'; readonly id: string; readonly type: ItemTypeId }
+  /** Spel: een pad tik voor tik verlengen vanaf `from` (core/paths.ts). */
+  | { readonly kind: 'padleg'; readonly from: Hex }
+  /** Spel: tik de buurtegel aan waarvan de verbinding met `at` weg moet. */
+  | { readonly kind: 'knip'; readonly at: Hex };
+
+export type { TileChange } from '../core/jobs';
+
+/** Gereedschap waarmee je een (spook)item over de kaart sleept. */
+export function isPlacing(tool: Tool): tool is Extract<Tool, { type: ItemTypeId }> {
+  return tool.kind === 'item' || tool.kind === 'verplaats';
+}
 
 /** Gereedschap dat je over de kaart kunt slepen om te schilderen. */
 export function isBrush(tool: Tool): boolean {
@@ -42,6 +89,8 @@ export type Message = { readonly text: string; readonly kind: 'fout' | 'info'; r
 
 export type SandboxState = {
   readonly planting?: TreeSite;
+  /** Boskamp: gebouwen staan meteen af (geen bouwfases om met de hand door te klikken). */
+  readonly buildReady?: boolean;
   readonly map: StadMap;
   readonly past: readonly StadMap[];
   readonly future: readonly StadMap[];
@@ -56,10 +105,19 @@ export type SandboxState = {
   readonly route: readonly Hex[] | null;
   /** Het item dat je net neerzette of aantikte: dat kun je meteen draaien of weghalen. */
   readonly selected: string | null;
+  /** Een aangetikte tegel zonder item: pad weghalen, afgraven of dempen. */
+  readonly tile?: Hex | null;
 };
 
 export type Action =
+  | { type: 'growGrain'; id: string; stage: number }
+  | { type: 'deliverBread'; id: string; stall: string }
+  | { type: 'deliverGrain'; id: string; stall: string }
+  /** Vangst afleveren; `quiet` zonder melding (vanzelf vissen), `cap` niet boven zoveel vis. */
+  | { type: 'catchFish'; id: string; quiet?: boolean; cap?: number }
   | { type: 'plantingDone' }
+  /** Bewoners bouwen een fase verder (geen stap in ongedaan maken). */
+  | { type: 'buildStep'; id: string }
   | { type: 'tool'; tool: Tool }
   | { type: 'rotatePlacement'; steps?: number }
   | { type: 'rotateSelected'; steps: number }
@@ -67,6 +125,21 @@ export type Action =
   /** Voortgang uit het rusten: geen stap in ongedaan maken, en oude stappen vervallen. */
   | { type: 'progressMap'; map: StadMap }
   | { type: 'removeSelected' }
+  /** Het geselecteerde item oppakken om te verplaatsen. */
+  | { type: 'startMove' }
+  /** De aangetikte tegel veranderen. */
+  | { type: 'changeTile'; change: TileChange }
+  /** Spel: niet meteen, maar als klus voor de bewoners (core/jobs.ts). */
+  | { type: 'queueRemove' }
+  | { type: 'queueTile'; change: TileChange }
+  /** De bewoners werken een stap aan de klus op deze tegel (geen stap in ongedaan maken). */
+  | { type: 'workJob'; at: Hex; finish?: boolean }
+  /** Vanaf de aangetikte tegel een pad aanleggen (een nieuw stuk wordt een klus). */
+  | { type: 'startPath' }
+  /** Een verbinding van de aangetikte padtegel doorknippen. */
+  | { type: 'startCut' }
+  /** Spel: na het neerzetten terug naar rondkijken (het nieuwe item blijft geselecteerd). */
+  | { type: 'endPlacing' }
   | { type: 'deselect' }
   | { type: 'strokeStart' }
   | { type: 'apply'; at: Hex }
@@ -79,9 +152,10 @@ export type Action =
 
 export const HISTORY_LIMIT = 200;
 
-export function initialState(map: StadMap): SandboxState {
+export function initialState(map: StadMap, buildReady = false): SandboxState {
   return {
     map,
+    buildReady,
     past: [],
     future: [],
     tool: { kind: 'kijk' },
@@ -102,7 +176,7 @@ function message(text: string, kind: Message['kind'] = 'fout'): Message {
 }
 
 /** Pas het gereedschap toe op één hex. */
-export function applyTool(map: StadMap, tool: Tool, at: Hex, rotation: number): Result {
+export function applyTool(map: StadMap, tool: Tool, at: Hex, rotation: number, ready = false): Result {
   switch (tool.kind) {
     case 'gras': {
       const cell = cellAt(map, at);
@@ -124,8 +198,10 @@ export function applyTool(map: StadMap, tool: Tool, at: Hex, rotation: number): 
     case 'gum':
       return removeTop(map, at);
     case 'item':
-      // nieuw geplaatst: bij items met bouwfases begint het als bouwplek
-      return placeItem(map, tool.type, at, rotation, 0);
+      // nieuw geplaatst: in het bouwlab begint het als bouwplek, in het boskamp staat het meteen af
+      return placeItem(map, tool.type, at, rotation, ready ? undefined : 0);
+    case 'verplaats':
+      return moveItem(map, tool.id, at, rotation);
     case 'draai': {
       const item = itemAt(map, at);
       if (!item) return { ok: false, reason: 'Hier staat niets om te draaien.' };
@@ -178,17 +254,96 @@ function keepSelection(state: SandboxState): SandboxState {
 /** Rondkijken en items: tikken op een item selecteert het; ergens anders tikken laat los. */
 function selectTap(state: SandboxState, at: Hex): SandboxState | null {
   const item = itemAt(state.map, at);
-  if (state.tool.kind === 'kijk') return { ...state, selected: item?.id ?? null };
+  if (state.tool.kind === 'kijk') {
+    if (item) return { ...state, selected: item.id, tile: null };
+    // lege tegel: nog eens tikken laat los
+    const again = state.tile && hexKey(state.tile) === hexKey(at);
+    return { ...state, selected: null, tile: !again && cellAt(state.map, at) ? at : null };
+  }
   if (state.tool.kind === 'item' && item) return { ...state, selected: item.id, message: null };
   return null;
 }
 
 export function reducer(state: SandboxState, action: Action): SandboxState {
   switch (action.type) {
+    case 'deliverBread': {
+      if (state.map.items.get(action.id)?.type !== 'molen') return state;
+      const stall = state.map.items.get(action.stall);
+      if (stall?.type !== 'voedsel' || !stall.food || stall.food.graan < 2) return state;
+      const update = (map: StadMap) => {
+        const food = map.items.get(action.stall)?.food;
+        if (!food || food.graan < 2) return map;
+        return storeFood(map, action.stall, { ...food, graan: food.graan - 2, brood: food.brood + 2 });
+      };
+      return { ...state, map: update(state.map), past: state.past.map(update), future: state.future.map(update),
+        message: message('Twee verse broden afgeleverd bij de voedselkraam.', 'info') };
+    }
+    case 'growGrain':
+    case 'deliverGrain': {
+      const field = state.map.items.get(action.id);
+      if (field?.type !== 'graanakker') return state;
+      const stall = action.type === 'deliverGrain' ? state.map.items.get(action.stall) : undefined;
+      if (action.type === 'deliverGrain' && (stall?.type !== 'voedsel' || field.stage !== 3)) return state;
+      const stage = action.type === 'growGrain' ? action.stage : 0;
+      if (!stall && (stage !== (field.stage ?? 0) + 1 || stage > 3)) return state;
+      const update = (map: StadMap) => {
+        const old = map.items.get(field.id);
+        if (old?.type !== 'graanakker') return map;
+        const items = new Map(map.items).set(field.id, { ...old, stage });
+        const shop = stall && items.get(stall.id);
+        if (shop?.type === 'voedsel') {
+          const food = shop.food ?? emptyFood;
+          items.set(shop.id, { ...shop, food: { ...food, graan: food.graan + 2 } });
+        }
+        return { ...map, items };
+      };
+      return { ...state, map: update(state.map), past: state.past.map(update), future: state.future.map(update),
+        message: stall ? message('Twee schoven graan afgeleverd bij de voedselkraam.', 'info') : state.message };
+    }
+    case 'catchFish': {
+      const stall = state.map.items.get(action.id);
+      if (stall?.type !== 'voedsel') return state;
+      const stock = stall.food ?? emptyFood;
+      if (action.cap !== undefined && stock.vis >= action.cap) return state;
+      const food = { ...stock, vis: Math.min(action.cap ?? Infinity, stock.vis + 2) };
+      // Bouwgeschiedenis behoudt de vangst, zonder een extra betaalde bouwstap.
+      const update = (map: StadMap) => map.items.get(action.id)?.anchor === stall.anchor
+        ? storeFood(map, action.id, food) : map;
+      return { ...state, map: update(state.map), past: state.past.map(update), future: state.future.map(update),
+        message: action.quiet ? state.message : message('Twee vissen afgeleverd bij de voedselkraam.', 'info') };
+    }
     case 'plantingDone':
       return { ...state, planting: undefined };
+    case 'buildStep': {
+      const res = advanceStage(state.map, action.id, 1);
+      return res.ok && res.changed ? { ...state, map: res.map } : state;
+    }
     case 'tool':
-      return { ...state, tool: action.tool, routeFrom: null, route: null, message: null, selected: null };
+      return { ...state, tool: action.tool, routeFrom: null, route: null, message: null, selected: null, tile: null };
+    case 'startMove': {
+      const item = state.selected ? state.map.items.get(state.selected) : undefined;
+      if (!item) return state;
+      if (doomed(state.map, item.id)) return { ...state, message: message('Dit wordt al weggehaald.', 'info') };
+      return {
+        ...state,
+        tool: { kind: 'verplaats', id: item.id, type: item.type },
+        placeRotation: item.rotation,
+        selected: null,
+        tile: null,
+        message: message('Sleep naar een nieuwe plek en laat los.', 'info'),
+      };
+    }
+    case 'changeTile': {
+      const at = state.tile;
+      const cell = at && cellAt(state.map, at);
+      if (!at || !cell) return state;
+      const res =
+        action.change === 'pad' ? removePath(state.map, at)
+          : setTerrain(state.map, at, action.change === 'water' ? WATER : grass(at));
+      if (!res.ok) return { ...state, message: message(res.reason) };
+      if (!res.changed) return state;
+      return commit({ ...state, stroke: 'geen' }, res.map);
+    }
     case 'rotateSelected':
     case 'stageSelected':
     case 'removeSelected': {
@@ -204,12 +359,45 @@ export function reducer(state: SandboxState, action: Action): SandboxState {
       const next = commit({ ...state, stroke: 'geen' }, res.map);
       return action.type === 'removeSelected' ? { ...next, selected: null } : next;
     }
+    case 'queueRemove':
+    case 'queueTile': {
+      const item = action.type === 'queueRemove' && state.selected ? state.map.items.get(state.selected) : undefined;
+      const at = action.type === 'queueRemove' ? item?.anchor : state.tile;
+      if (!at) return state;
+      const res = addJob(state.map, action.type === 'queueRemove' ? { kind: 'weg', at } : { kind: 'tegel', at, change: action.change });
+      if (!res.ok) return { ...state, message: message(res.reason) };
+      if (!res.changed) return state;
+      return { ...commit({ ...state, stroke: 'geen' }, res.map), selected: null, tile: null };
+    }
+    case 'workJob': {
+      const res = workJob(state.map, action.at, action.finish);
+      return res.ok && res.changed ? keepSelection({ ...state, map: res.map }) : state;
+    }
+    case 'startPath': {
+      const at = state.tile;
+      const cell = at && cellAt(state.map, at);
+      if (!at || !cell) return state;
+      const base = { ...state, tool: { kind: 'padleg', from: at } as Tool, tile: null, selected: null,
+        message: null };
+      if (cell.path) return base;
+      const res = addJob(state.map, { kind: 'pad', at });
+      if (!res.ok) return { ...state, message: message(res.reason) };
+      if (!res.changed) return base;
+      return { ...commit({ ...base, stroke: 'geen' }, res.map), tool: base.tool, message: base.message };
+    }
+    case 'endPlacing':
+      return state.tool.kind === 'item' ? { ...state, tool: { kind: 'kijk' } } : state;
+    case 'startCut': {
+      const at = state.tile;
+      if (!at || !cellAt(state.map, at)?.path) return state;
+      return { ...state, tool: { kind: 'knip', at }, tile: null, message: null };
+    }
     case 'progressMap':
       if (action.map === state.map) return state;
       // ongedaan maken zou verdiende voortgang terugdraaien: de geschiedenis begint hier opnieuw
       return { ...state, planting: undefined, map: action.map, past: [], future: [], route: null };
     case 'deselect':
-      return state.selected ? { ...state, selected: null } : state;
+      return state.selected || state.tile ? { ...state, selected: null, tile: null } : state;
     case 'rotatePlacement':
       return { ...state, placeRotation: (((state.placeRotation + (action.steps ?? 1)) % 6) + 6) % 6 };
     case 'strokeStart':
@@ -217,14 +405,48 @@ export function reducer(state: SandboxState, action: Action): SandboxState {
     case 'strokeEnd':
       return { ...state, stroke: 'geen', strokeError: false };
     case 'apply': {
+      if (state.tool.kind === 'padleg') {
+        const from = state.tool.from;
+        const plan = pathPlan(state.map, from, action.at);
+        if ('reason' in plan) return { ...state, message: message(plan.reason) };
+        let map = state.map;
+        let prev = from;
+        for (const h of plan.tiles) {
+          const res = addJob(map, { kind: 'pad', at: h, from: prev });
+          if (res.ok) map = res.map;
+          prev = h;
+        }
+        if (plan.door) map = jobTo(map, prev, plan.door);
+        const next = map === state.map ? state : commit({ ...state, stroke: 'geen' }, map);
+        // één stuk per tik: daarna rondkijken, met de eindtegel aangetikt om verder te gaan
+        return { ...next, tool: { kind: 'kijk' }, message: null, selected: null, tile: plan.done ? null : prev };
+      }
+      if (state.tool.kind === 'knip') {
+        const from = state.tool.at;
+        if (dirTo(from, action.at) === null) return { ...state, message: message('Tik een tegel direct ernaast aan.') };
+        const d = dirTo(from, action.at)!;
+        if (!connects(state.map, from, d)) return { ...state, tool: { kind: 'kijk' }, message: message('Die tegels zijn niet verbonden.', 'info') };
+        // de bewoners knippen hem door (core/jobs.ts); tot dan kleurt de verbinding rood
+        const res = addJob(state.map, { kind: 'knip', at: from, to: action.at });
+        if (!res.ok || !res.changed) return { ...state, tool: { kind: 'kijk' } };
+        return { ...commit({ ...state, stroke: 'geen' }, res.map), tool: { kind: 'kijk' }, message: null };
+      }
       const tapped = selectTap(state, action.at);
       if (tapped) return tapped;
       if (state.tool.kind === 'route') return routeTap(state, action.at);
-      const res = applyTool(state.map, state.tool, action.at, state.placeRotation);
+      const applied = applyTool(state.map, state.tool, action.at, state.placeRotation, state.buildReady);
+      const placedId = state.tool.kind === 'verplaats' ? state.tool.id : state.tool.kind === 'item' ? `i${state.map.nextId}` : null;
+      const placed = applied.ok && applied.changed && placedId ? applied.map.items.get(placedId) : undefined;
+      const res = placed && applied.ok ? { ...applied, map: linkDoors(applied.map, placed) } : applied;
       if (!res.ok) {
         // tijdens een penseelstreek alleen de eerste fout melden
         if (state.stroke !== 'geen' && state.strokeError) return state;
         return { ...state, strokeError: true, message: message(res.reason) };
+      }
+      // verplaatsen: op dezelfde plek loslaten stopt zonder iets te veranderen
+      if (state.tool.kind === 'verplaats') {
+        const done = { ...state, tool: { kind: 'kijk' } as Tool, selected: state.tool.id, message: null };
+        return res.changed ? { ...commit(done, res.map), selected: state.tool.id } : done;
       }
       if (!res.changed) return state;
       const committed = commit(state, res.map);
@@ -290,6 +512,12 @@ export function toolLabel(tool: Tool): string {
       return 'Draaien';
     case 'route':
       return 'Wandelroute';
+    case 'verplaats':
+      return 'Verplaatsen';
+    case 'padleg':
+      return 'Pad aanleggen';
+    case 'knip':
+      return 'Knippen';
     case 'item':
       return ITEMS[tool.type].name;
   }

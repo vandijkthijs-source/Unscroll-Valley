@@ -1,3 +1,4 @@
+import { approachTree, TreeTrip } from '../treeTrip';
 import * as THREE from 'three';
 import { hex } from '../../core/hex';
 import { placeItem } from '../../core/map';
@@ -68,4 +69,37 @@ it('kan tijdens het lopen van opdracht wisselen', () => {
   expect(assignOrder(map, pair, 'Kampvuur')).toBe(true);
   pair.forEach((p, i) => expect(p.group.position.distanceTo(before[i])).toBe(0));
   arrive(pair);
+});
+
+it('loopt naar de werkpose en vanaf de eindpose terug zonder sprongen', () => {
+  const map = okMap(placeItem(grassField(4), 'kampvuur', center, 0));
+  const pair = campers(0);
+  const old = pair.map(p => p.group.position.clone());
+  const roots = pair.map((_, i) => {
+    const root = new THREE.Group();
+    root.position.set(i ? .34 : -.315, 0, -3);
+    return root;
+  });
+  const tree: TreeTrip = { site: hex(0, 3), roots, phase: 'waiting' };
+  approachTree(map, pair, tree);
+  expect(tree.phase).toBe('walking');
+  function walk() {
+    for (let frame = 0; frame < 900 && !pair.every(p => p.trip?.settled); frame++) {
+      for (const p of pair) {
+        const previous = p.group.position.clone();
+        stepTrip(p, 1 / 30, .42);
+        expect(p.group.position.distanceTo(previous)).toBeLessThan(.0141);
+      }
+    }
+    expect(pair.every(p => p.trip?.settled)).toBe(true);
+  }
+  walk();
+  pair.forEach((p, i) => {
+    expect(p.group.position.equals(roots[i].position)).toBe(true);
+    p.group.position.z += .2;
+    p.trip!.trail.pop();
+    goBack(p);
+  });
+  walk();
+  pair.forEach((p, i) => expect(p.group.position.equals(old[i])).toBe(true));
 });

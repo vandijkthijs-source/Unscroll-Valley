@@ -3,9 +3,10 @@ import type { Placed } from '../core/map';
 
 // In vooraanzicht, na de vaste GLB-draaiing. De bakkerij heeft een zijdeur.
 export const entrances = {
+  sprokkelhut: { x: -0.110, z: 0.295, half: 0.108, top: 0.37 },
   huis_trapgevel: { x: 0.004, z: 0.303, half: 0.080, top: 0.384 },
   bakkerij: { x: -0.174, z: 0.302, half: 0.080, top: 0.384 },
-  molen: { x: 0, z: 0.416, half: 0.0874, top: 0.38624 },
+  molen: { x: 0, z: 0.2516, half: 0.0874, top: 0.38624 },
 };
 type Entrance = typeof entrances.huis_trapgevel;
 export function entrance(type: string): Entrance | undefined {
@@ -59,10 +60,15 @@ export function houseWithDoor(src: THREE.Object3D, e: Entrance) {
   const saved = cache.get(src);
   if (saved) return saved.clone(true);
   src.updateMatrixWorld(true);
+  // Gebruik de originele deur en spil waar aanwezig. Knip ook dan de achterwand open.
+  const sourceHinge = src.getObjectByName('Deurscharnier');
+  const doorParts = new Set<THREE.Object3D>();
+  sourceHinge?.traverse(part => doorParts.add(part));
   const house = new THREE.Group(), hinge = new THREE.Group();
   house.rotation.y = angle;
   hinge.name = 'Deurscharnier';
   hinge.position.set(e.x - e.half, 0, e.z);
+  if (sourceHinge) hinge.position.setFromMatrixPosition(sourceHinge.matrixWorld).applyMatrix4(front);
   house.add(hinge);
   src.traverse(node => {
     if (!(node instanceof THREE.Mesh)) return;
@@ -73,18 +79,9 @@ export function houseWithDoor(src: THREE.Object3D, e: Entrance) {
     for (let i = 0; i < (index?.count ?? p.count); i += 3) {
       const tri = [i, i + 1, i + 2].map(k =>
         new THREE.Vector3().fromBufferAttribute(p, index ? index.getX(k) : k).applyMatrix4(transform));
-      // De molendeur is in de bron 0,284 hoog. Verhoog alleen kozijn, deur en
-      // beslag tot dezelfde vrije hoogte als het woonhuis, met de dorpel op zijn plek.
-      if (e === entrances.molen && /^(V2 Gevel[1237]|V2 Dorp(4|16))$/.test(node.material.name) &&
-        tri.every(v => Math.abs(v.x) < 0.1 && v.y < 0.305 && v.z > 0.32)) {
-        for (const v of tri) {
-          v.y *= 1.36;
-          v.x *= 1.15;
-        }
-      }
-      if (tri.every(v => Math.abs(v.x - e.x) < e.half + 0.001 && v.y < e.top + 0.001 &&
+      if (sourceHinge ? doorParts.has(node) : tri.every(v => Math.abs(v.x - e.x) < e.half + 0.001 && v.y < e.top + 0.001 &&
         v.z > e.z - 0.027) && !node.material.name.startsWith('V2 Daksteen2')) {
-        for (const v of tri) leaf.push(v.x - hinge.position.x, v.y, v.z - e.z);
+        for (const v of tri) leaf.push(v.x - hinge.position.x, v.y - hinge.position.y, v.z - hinge.position.z);
       } else if (tri.some(v => v.z > e.z - 0.15) && tri.some(v => v.y < e.top) &&
         tri.some(v => v.x > e.x - e.half) && tri.some(v => v.x < e.x + e.half)) {
         cut(tri, e, fixed);

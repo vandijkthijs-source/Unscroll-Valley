@@ -10,7 +10,9 @@ import { StadMap } from '../core/map';
 export const VIEW_DIR = new THREE.Vector3(6.93, 4.32, 0).normalize();
 
 export const MIN_ZOOM = 22;
-export const MAX_ZOOM = 260;
+export const MAX_ZOOM = 420;
+/** Het openingsbeeld blijft hieronder, zodat je vanaf de start nog kunt inzoomen. */
+const OPEN_ZOOM = 260;
 
 /** Standaard kanteling: die van de Diorama-camera (±32°). */
 export const DEFAULT_PITCH = Math.atan2(4.32, 6.93);
@@ -152,7 +154,7 @@ export class CameraController {
     this.target = hexToPoint(camp.anchor);
     this.yaw = 0;
     this.pitch = Math.PI / 4;
-    this.zoom = Math.min(MAX_ZOOM, this.width / 2.85, this.height / 3.2);
+    this.zoom = Math.min(OPEN_ZOOM, this.width / 2.85, this.height / 3.2);
     this.update();
   }
 

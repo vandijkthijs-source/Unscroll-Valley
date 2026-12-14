@@ -1,5 +1,5 @@
 import { Hex, hex, hexesInRadius } from '../hex';
-import { Result, StadMap, emptyMap, grass, setTerrain } from '../map';
+import { Result, StadMap, emptyMap, grass, placeItem, setTerrain } from '../map';
 
 /** Haal de kaart uit een geslaagd resultaat, of laat de test falen. */
 export function okMap(res: Result): StadMap {
@@ -23,4 +23,10 @@ export function rng(seed: number): () => number {
     t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
+}
+
+/** Houtstapels aan de rand, zodat er genoeg hout past (30 per stapel). */
+export function withPiles(map: StadMap, at: readonly Hex[]): StadMap {
+  for (const h of at) map = okMap(placeItem(map, 'houtstapel', h));
+  return map;
 }

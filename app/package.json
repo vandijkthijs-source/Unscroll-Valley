@@ -10,6 +10,7 @@
     "expo-asset": "~58.0.21",
     "expo-file-system": "~58.0.18",
     "expo-gl": "~58.0.4",
+    "expo-haptics": "~58.0.8",
     "expo-status-bar": "~58.0.6",
     "react": "19.3.0",
     "react-dom": "19.3.0",
@@ -35,7 +36,7 @@
     "web": "expo start --web",
     "test": "jest",
     "typecheck": "tsc --noEmit",
-    "export-assets": "blender -b ../art/Stadje_Molenwaard_v03.blend --python tools/export_assets.py && blender -b --factory-startup --python tools/render_icons.py",
+    "export-assets": "sh tools/export.sh",
     "lint": "expo lint",
     "lab": "expo start --web --port 8082"
   },

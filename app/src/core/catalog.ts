@@ -36,6 +36,8 @@ export type ItemDef = {
 };
 
 export const ITEM_TYPE_IDS = [
+  'sprokkelhut',
+  'voedsel',
   'huis_trapgevel',
   'bakkerij',
   'molen',
@@ -89,6 +91,8 @@ function nature(id: ItemTypeId, name: string, scale?: number): ItemDef {
 }
 
 export const ITEMS: Readonly<Record<ItemTypeId, ItemDef>> = {
+  sprokkelhut: building('sprokkelhut', 'Sprokkelhut'),
+  voedsel: { ...building('voedsel', 'Voedselkraam'), connectors: [0, 1, 2, 3, 4, 5], walk: 'nee' },
   huis_trapgevel: building('huis_trapgevel', 'De trapgevel'),
   bakkerij: building('bakkerij', 'Het warme brood'),
   molen: building('molen', 'Korenmolen De Zwaluw'),
@@ -178,9 +182,14 @@ export const ITEMS: Readonly<Record<ItemTypeId, ItemDef>> = {
   },
   graanakker: {
     ...nature('graanakker', 'Graanakker'),
-    // anker plus de buren in richting 3 en 2, zoals in de Molenwaard
-    footprint: [hex(0, 0), hex(-1, 0), hex(-1, 1)],
-    // hekopening ("Toegang graanveld") aan de ankerhex: een pad sluit hier aan
+    model: 'graan_rijp',
+    stages: [
+      { model: 'graan_grond', name: 'Zaaigrond' },
+      { model: 'graan_kiem', name: 'Kiemen' },
+      { model: 'graan_groen', name: 'Groen graan' },
+      { model: 'graan_rijp', name: 'Rijpe aren' },
+    ],
+    ready: 0,
     connectors: [4],
   },
 };

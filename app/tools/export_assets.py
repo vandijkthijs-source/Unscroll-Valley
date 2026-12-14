@@ -25,6 +25,9 @@ import bpy
 from mathutils import Matrix, Vector
 
 APP = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+sys.path.insert(0, os.path.join(APP, "tools"))
+from huizen import HUIZEN, bundel, huis_spec
+
 OUT_DIR = os.path.join(APP, "assets", "models")
 TS_OUT = os.path.join(APP, "src", "render", "models.generated.ts")
 TEUN_SRC = os.path.join(APP, "..", "art", "Teun.glb")
@@ -59,7 +62,7 @@ LINDENHUISJE = {
 LINDENHUISJE_DRAAI = 75
 
 GRID_ROT = math.radians(45)
-SCENE = bpy.data.scenes["Stadje • Molenwaard"]
+SCENE = bpy.context.scene if "--" in sys.argv and sys.argv[-1] != "--" else bpy.data.scenes["Stadje • Molenwaard"]
 
 # naam -> (bronobjecten, hexmidden in Blender-wereld, extra draaiing in graden, decimeer)
 # Het hexmidden is het midden van de tegel waarop het object in de Molenwaard staat.
@@ -139,6 +142,29 @@ def append_houtstapel():
     return specs
 
 
+def append_molen():
+    path = os.path.join(APP, "..", "art", "molen", "De_Zwaluw_v06.blend")
+    with bpy.data.libraries.load(path) as (src, dst):
+        dst.collections = [n for n in src.collections if n.startswith(("Molen •", "Bakken •"))]
+    for collection in dst.collections:
+        SCENE.collection.children.link(collection)
+    SCENE.frame_set(1)
+    parts = [o for c in dst.collections for o in c.all_objects if o.type == "MESH"]
+    blades = next(o for o in parts if o.name.startswith("Wieken"))
+    return {"molen": ([o.name for o in parts if o != blades], (0, 0), 0, None, None),
+            "molen_wieken": ([blades.name], (0, 0), 0, None)}
+
+
+def append_voedsel():
+    path = os.path.join(APP, "..", "art", "Stadje_Voedsel_v03.blend")
+    with bpy.data.libraries.load(path) as (src, dst):
+        dst.objects = src.objects
+    for obj in dst.objects:
+        SCENE.collection.objects.link(obj)
+    SCENE.view_layers[0].update()
+    return {"voedsel": ([o.name for o in dst.objects if o.type == "MESH"], (0, 0), 75, None, None)}
+
+
 def append_lindenhuisje():
     """Haal de zeven fases uit het steigerbestand. Elke fase staat op een eigen hex op een rij.
 
@@ -178,7 +204,7 @@ def object_center(objs):
 
 
 def export_asset(name, spec):
-    src_names, center, extra_deg, decimate = spec
+    src_names, center, extra_deg, decimate, *hinge = spec
     sources = [bpy.data.objects[n] for n in src_names]
     if center is None or center == "midden":
         center = object_center(sources[:1] if center is None else sources)
@@ -201,6 +227,8 @@ def export_asset(name, spec):
             mod.ratio = decimate[1]
         copies.append(c)
 
+    if hinge:
+        copies = bundel(scene, copies, sources, m, hinge[0])
     layer = scene.view_layers[0]
     for o in layer.objects:
         o.select_set(False, view_layer=layer)
@@ -277,8 +305,12 @@ def main():
 
     # "-- lindenhuisje kampvuur": alleen die groepen exporteren, de rest blijft zoals hij is
     args = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
-    groups = {"lindenhuisje": append_lindenhuisje, "kampvuur": append_kampvuur, "houtstapel": append_houtstapel}
-    partial = [a for a in args if a in groups]
+    groups = {"molen": append_molen, "index": lambda: {}, "voedsel": append_voedsel, "lindenhuisje": append_lindenhuisje, "kampvuur": append_kampvuur, "houtstapel": append_houtstapel}
+    for key, label in HUIZEN.items():
+        groups[key] = lambda k=key, l=label: {k: huis_spec(SCENE, l)}
+    if set(args) - groups.keys():
+        raise ValueError("Kies uit " + ", ".join(groups))
+    partial = list(dict.fromkeys(args))
 
     # metadata van modellen uit andere scripts (export_bouw.py) blijft staan
     meta = existing_meta()

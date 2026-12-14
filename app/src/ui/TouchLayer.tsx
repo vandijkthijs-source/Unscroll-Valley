@@ -22,7 +22,7 @@ import {
 
 import { Hex, hexKey, pointToHex } from '../core/hex';
 import { CameraController } from '../render/camera';
-import { Tool, isBrush } from '../state/sandbox';
+import { Tool, isBrush, isPlacing } from '../state/sandbox';
 
 type Callbacks = {
   tool: Tool;
@@ -31,6 +31,8 @@ type Callbacks = {
   onStrokeEnd: () => void;
   onHover: (at: Hex | null) => void;
   onRotatePreview: () => void;
+  /** Eerst gevraagd bij een tik (schermpunt); true = afgehandeld, bijvoorbeeld een bewoner aangetikt. */
+  onTapPoint?: (x: number, y: number) => boolean;
 };
 
 type Mode = 'idle' | 'tap' | 'pan' | 'paint' | 'drag-item' | 'two' | 'pinch' | 'tilt' | 'orbit';
@@ -189,7 +191,7 @@ class Gestures {
         this.cb.onApply(h);
         this.cb.onHover(h);
       }
-    } else if (tool.kind === 'item') {
+    } else if (isPlacing(tool) || tool.kind === 'padleg' || tool.kind === 'knip') {
       this.mode = 'drag-item';
       this.cb.onHover(this.hexAt(p.x, p.y));
     } else {
@@ -229,7 +231,9 @@ class Gestures {
 
   private release() {
     if (this.mode === 'paint') this.cb.onStrokeEnd();
-    if (this.mode === 'tap' || this.mode === 'drag-item') {
+    if (this.mode === 'tap' && this.cb.onTapPoint?.(this.last.x, this.last.y)) {
+      // afgehandeld (bewoner aangetikt): niets op de kaart
+    } else if (this.mode === 'tap' || this.mode === 'drag-item') {
       const h = this.hexAt(this.last.x, this.last.y);
       if (h) this.cb.onApply(h);
     }

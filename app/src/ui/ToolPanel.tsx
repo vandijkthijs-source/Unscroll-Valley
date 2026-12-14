@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { ITEMS, ITEM_TYPE_IDS, ItemCategory } from '../core/catalog';
+import { formatTime } from '../state/energy';
 import { Tool } from '../state/sandbox';
 import { ITEM_ICONS, TERRAIN_ICONS } from './icons';
 import { RADIUS, UI } from './theme';
@@ -17,7 +18,7 @@ const TABS: { id: Tab; label: string }[] = [
 
 type Entry = { key: string; label: string; tool: Tool; icon?: number; glyph?: string };
 
-function entries(tab: Tab): Entry[] {
+function entries(tab: Tab, tools: boolean): Entry[] {
   const items = (cats: ItemCategory[]) =>
     ITEM_TYPE_IDS.filter((t) => cats.includes(ITEMS[t].category)).map<Entry>((t) => ({
       key: t,
@@ -28,13 +29,17 @@ function entries(tab: Tab): Entry[] {
   switch (tab) {
     case 'terrein':
       return [
-        { key: 'gras', label: 'Gras', tool: { kind: 'gras' }, icon: TERRAIN_ICONS.gras },
-        { key: 'water', label: 'Water', tool: { kind: 'water' }, icon: TERRAIN_ICONS.water },
+        // in het spel verander je gras en water door een tegel aan te tikken (ui/TileBar.tsx)
+        ...(tools ? [
+          { key: 'gras', label: 'Gras', tool: { kind: 'gras' }, icon: TERRAIN_ICONS.gras } as Entry,
+          { key: 'water', label: 'Water', tool: { kind: 'water' }, icon: TERRAIN_ICONS.water } as Entry,
+        ] : []),
         { key: 'pad', label: 'Zandpad', tool: { kind: 'pad' }, icon: TERRAIN_ICONS.pad },
         ...items(['brug']),
       ];
     case 'gebouw':
-      return items(['gebouw']);
+      // in het spel leg je paden via een aangetikte tegel; de brug staat dan bij de gebouwen
+      return items(tools ? ['gebouw'] : ['gebouw', 'brug']);
     case 'natuur':
       return items(['natuur']);
     case 'werk':
@@ -54,7 +59,7 @@ function sameTool(a: Tool, b: Tool) {
 function hint(tool: Tool): string {
   switch (tool.kind) {
     case 'kijk':
-      return 'Tik op een item om het te draaien. Twee vingers: draai, kantel en zoom.';
+      return 'Kies iets om te bouwen, of tik op de kaart om te draaien, verplaatsen of weghalen.';
     case 'gras':
     case 'water':
     case 'pad':
@@ -67,6 +72,12 @@ function hint(tool: Tool): string {
       return 'Tik op een vertrekpunt en dan op een bestemming.';
     case 'item':
       return 'Sleep en laat los. Tik met een tweede vinger om te draaien.';
+    case 'verplaats':
+      return 'Sleep naar een nieuwe plek en laat los. Op dezelfde plek loslaten stopt.';
+    case 'padleg':
+      return 'Tik de volgende tegel aan, of een gebouw om aan te sluiten.';
+    case 'knip':
+      return 'Tik de tegel ernaast aan waarvan je de verbinding wilt knippen.';
   }
 }
 
@@ -76,16 +87,28 @@ type Props = {
   onTool: (tool: Tool) => void;
   onRotate: () => void;
   bottomInset: number;
+  /** Boskamp: gespaarde rusttijd, wat elk gereedschap kost, en terug naar het kampvuur. */
+  energy?: number;
+  costOf?: (tool: Tool) => number;
+  onDone?: () => void;
+  /** Bouwlab: de tab Gereedschap (gum, draaien, wandelroute). In het spel gaat dat via aantikken. */
+  tools?: boolean;
 };
 
-export function ToolPanel({ tool, placeRotation, onTool, onRotate, bottomInset }: Props) {
-  const [tab, setTab] = useState<Tab>('terrein');
-  const list = entries(tab);
-  const showRotate = tool.kind === 'item';
+export function ToolPanel({ tool, placeRotation, onTool, onRotate, bottomInset, energy, costOf, onDone, tools = true }: Props) {
+  const [tab, setTab] = useState<Tab>(tools ? 'terrein' : 'gebouw');
+  const list = entries(tab, tools);
+  const showRotate = tool.kind === 'item' || tool.kind === 'verplaats';
+  const tabs = tools ? TABS : TABS.filter((t) => t.id !== 'werk' && t.id !== 'terrein');
 
   return (
     <View style={[styles.panel, { paddingBottom: 10 + bottomInset }]}>
       <View style={styles.hintRow}>
+        {energy !== undefined && (
+          <View style={styles.energy}>
+            <Text style={styles.energyText}>⏳ {formatTime(energy)}</Text>
+          </View>
+        )}
         <Text style={styles.hint} numberOfLines={1}>
           {hint(tool)}
         </Text>
@@ -97,6 +120,11 @@ export function ToolPanel({ tool, placeRotation, onTool, onRotate, bottomInset }
           >
             <Text style={[styles.rotateGlyph, { transform: [{ rotate: `${-placeRotation * 60}deg` }] }]}>⟳</Text>
             <Text style={styles.rotateLabel}>Draai</Text>
+          </Pressable>
+        )}
+        {onDone && (
+          <Pressable onPress={onDone} style={({ pressed }) => [styles.done, pressed && styles.pressed]} accessibilityRole="button">
+            <Text style={styles.doneLabel}>Klaar</Text>
           </Pressable>
         )}
       </View>
@@ -121,13 +149,16 @@ export function ToolPanel({ tool, placeRotation, onTool, onRotate, bottomInset }
               <Text style={[styles.itemLabel, active && styles.itemLabelActive]} numberOfLines={2}>
                 {e.label}
               </Text>
+              {costOf && costOf(e.tool) > 0 && (
+                <Text style={[styles.cost, energy !== undefined && costOf(e.tool) > energy && { color: UI.danger }]}>⏳ {formatTime(costOf(e.tool))}</Text>
+              )}
             </Pressable>
           );
         })}
       </ScrollView>
 
       <View style={styles.tabs}>
-        {TABS.map((t) => (
+        {tabs.map((t) => (
           <Pressable
             key={t.id}
             onPress={() => setTab(t.id)}
@@ -195,6 +226,11 @@ const styles = StyleSheet.create({
   glyph: { fontSize: 30, lineHeight: 58, height: 58, color: UI.ink, textAlign: 'center' },
   itemLabel: { fontSize: 11.5, color: UI.ink, textAlign: 'center', marginTop: 2, minHeight: 28 },
   itemLabelActive: { fontWeight: '700' },
+  cost: { fontSize: 11, fontWeight: '800', color: UI.accent, marginTop: -2 },
+  energy: { backgroundColor: UI.ink, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 6 },
+  energyText: { color: UI.gold, fontWeight: '900', fontSize: 14 },
+  done: { backgroundColor: UI.accent, borderRadius: 999, paddingHorizontal: 16, paddingVertical: 7 },
+  doneLabel: { color: UI.paper, fontWeight: '800', fontSize: 14 },
   tabs: {
     flexDirection: 'row',
     marginHorizontal: 12,

@@ -1,5 +1,6 @@
 import { useFrame } from '@react-three/fiber';
-import { useEffect, useMemo, useRef } from 'react';
+import { prepareCrew, showCrew, TreeTrip } from './treeTrip';
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { clone } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { Cut, TreeSite, mistBorder } from '../core/forest';
@@ -14,8 +15,8 @@ export function Stump({ cut }: { cut: Cut }) {
 }
 
 // Eén klok houdt de twee bewoners, hun gereedschap en de boom bij elkaar.
-export function TreeAnimation({ tree, planting, done, speed }: {
-  tree: TreeSite; planting: boolean; done: () => void; speed: number;
+export function TreeAnimation({ trip, tree, planting, done, speed }: {
+  trip: TreeTrip; tree: TreeSite; planting: boolean; done: () => void; speed: number;
 }) {
   const top = useModel(planting ? `groei_${tree.type}` : `kap_${tree.type}`);
   const crew = useModel(planting ? 'aanplant' : tree.type.startsWith('jonge_') ? 'boswerk_jong' : 'boswerk');
@@ -36,14 +37,19 @@ export function TreeAnimation({ tree, planting, done, speed }: {
     });
     return { obj, mixer };
   }), [top, crew]);
+  useLayoutEffect(() => {
+    rigs[1].mixer.update(0);
+    prepareCrew(trip, rigs[1].obj);
+  }, [rigs, trip]);
   const elapsed = useRef(0);
   useFrame((_, dt) => {
+    if (!showCrew(trip, rigs[1].obj)) return;
     if (elapsed.current >= duration) return;
     const step = Math.min(dt, .1) * speed;
     elapsed.current += step;
     for (const { mixer } of rigs) mixer.update(step);
     if (elapsed.current >= duration) done();
-  });
+  }, -0.5);
   return (
     <group {...placedTransform(tree.anchor, tree.rotation)}>
       {rigs.map(({ obj }) => <primitive key={obj.uuid} object={obj} />)}

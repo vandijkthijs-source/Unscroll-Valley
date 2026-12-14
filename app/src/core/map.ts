@@ -15,6 +15,8 @@ export type Cell = {
   readonly stump?: { type: import('./forest').Tree; rotation: number };
   readonly terrain: Terrain;
   readonly path: boolean;
+  /** Pad: met welke kanten verbonden (6 bits). Leeg = overal (oude paden), zie core/paths.ts. */
+  readonly links?: number;
 };
 
 export type Placed = {
@@ -25,12 +27,15 @@ export type Placed = {
   readonly rotation: number;
   /** Bouwfase, alleen bij items met `stages` (zie catalog). */
   readonly stage?: number;
+  readonly food?: Readonly<{ vis: number; graan: number; brood: number }>;
 };
 
 export type StadMap = {
   readonly cells: ReadonlyMap<string, Cell>;
   readonly items: ReadonlyMap<string, Placed>;
   readonly nextId: number;
+  /** Klussen die de bewoners nog moeten doen (core/jobs.ts). */
+  readonly jobs?: readonly import('./jobs').Job[];
 };
 
 export type Result =
@@ -326,6 +331,16 @@ export function rotateItem(map: StadMap, id: string, steps = 1): Result {
     firstReason ??= reason;
   }
   return fail(`Draaien kan hier niet: ${firstReason}`);
+}
+
+/** Verplaats een item naar een nieuwe plek (en stand). Fase, voorraad en id blijven gelijk. */
+export function moveItem(map: StadMap, id: string, anchor: Hex, rotation: number): Result {
+  const item = map.items.get(id);
+  if (!item) return fail('Dit item bestaat niet meer.');
+  if (hexKey(item.anchor) === hexKey(anchor) && item.rotation === rotation) return ok(map, false);
+  const reason = checkItemPlacement(map, item.type, anchor, rotation, id);
+  if (reason) return fail(reason);
+  return ok(withItems(map, (items) => items.set(id, { ...item, anchor, rotation })));
 }
 
 /** Verwijder grond met alles wat erop staat of erop rust. */

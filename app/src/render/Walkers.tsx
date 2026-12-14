@@ -1,10 +1,16 @@
+import { bakerTools, BreadOrder, releaseBatch, startBatch, stepBatch } from './baking';
+import { farmTools, GrainOrder, startFarm, stepFarm, stopFarm } from './grain';
+import { approachTree, crewYaw, setTreePhase, TreeTrip } from './treeTrip';
+import { fishingPlan } from '../core/fishing';
+import { FISH_SECONDS, UNLOAD_SECONDS, approachCrate, tackle, unloadTarget, type Unload } from './fishing';
 /**
  * Bewoners (Teun) die over het padennet van gebouw naar gebouw wandelen.
  * Ze volgen de routes uit core/routes.ts; verandert de kaart onder hun
  * voeten, dan kiezen ze een nieuwe route.
  */
 import { useFrame } from '@react-three/fiber';
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
+import { selectedPerson, setPersonSpot, subscribePerson } from './people';
 import * as THREE from 'three';
 import { speechBubble } from './bubbles';
 import { entrance, holdDoor, passage, VISIT_TIME } from './doors';
@@ -15,7 +21,9 @@ import { Hex, dirAngle, dirBetween, hexKey, hexToPoint } from '../core/hex';
 import { Placed, StadMap, connectorsOf, def, isReady, itemAt } from '../core/map';
 import { destinations, findRoute, reachableDestinations } from '../core/routes';
 import type { Order } from '../core/meeting';
-import { aroundFire, assignOrder, campSeats, DECK_HEIGHT, goBack, Participant, stepTrip } from './orders';
+import { aroundFire, assignOrder, assignRoutes, campSeats, DECK_HEIGHT, goBack, Participant, standingOn, stepTrip } from './orders';
+import { setArrived, setCrewAt, WorkTarget } from './work';
+import { workRoutes } from '../core/workRoute';
 import { REST_SECONDS, sittingPose } from './sitting';
 import { useModel } from './models';
 import { PATH_HEIGHT } from './terrainGeometry';
@@ -100,7 +108,8 @@ function makeRng(seed: number): () => number {
   };
 }
 
-type Encounter = Participant & { inside: boolean; chat: number; until: number; ready: number; moving: boolean; reply: boolean };
+// away: aan het werk, de werkanimatie van het gebouw toont ze (render/work.ts)
+type Encounter = Participant & { batch?: NonNullable<ReturnType<typeof startBatch>>; farming?: NonNullable<ReturnType<typeof startFarm>>; actor?: THREE.Object3D; fishing?: number; carrying?: boolean; unload?: Unload; inside: boolean; chat: number; until: number; ready: number; moving: boolean; reply: boolean; away?: boolean };
 type Crowd = Map<number, Encounter>;
 
 function Walker({ map, seed, occupied, crowd, home }: { home?: Placed; crowd: Crowd; map: StadMap; seed: number; occupied: Map<string, number> }) {
@@ -113,12 +122,40 @@ function Walker({ map, seed, occupied, crowd, home }: { home?: Placed; crowd: Cr
     return { obj: o, mixer: m, sit, stride, bubble: speechBubble(o) };
   }, [gltf, seed]);
 
+  const bakery = useMemo(() => bakerTools(obj, seed === 2), [obj, seed]);
+  const tools = useMemo(() => farmTools(obj, seed === 2), [obj, seed]);
+  const gear = useMemo(() => tackle(obj, seed === 2), [obj, seed]);
   const rand = useMemo(() => makeRng(seed), [seed]);
   const homeSeat = useMemo(() => home && campSeats(home.anchor, home.rotation)[seed - 1], [home, seed]);
 
   const walk = useRef<Walk | null>(null);
   const mapRef = useRef(map);
   const group = useRef<THREE.Group>(null);
+  // aantikbaar: plek doorgeven aan render/people.ts, en een gouden ring als deze bewoner geselecteerd is
+  const picked = useSyncExternalStore(subscribePerson, () => selectedPerson() === seed);
+  const ring = useMemo(() => {
+    const mesh = new THREE.Mesh(new THREE.RingGeometry(0.075, 0.1, 32).rotateX(-Math.PI / 2),
+      new THREE.MeshBasicMaterial({ color: 0xffd35c, transparent: true, opacity: 0.95, depthWrite: false }));
+    mesh.position.y = 0.012;
+    mesh.renderOrder = 10;
+    return mesh;
+  }, []);
+  useEffect(() => {
+    const g = group.current;
+    if (!g || !picked) return;
+    g.add(ring);
+    return () => { g.remove(ring); };
+  }, [picked, ring]);
+  useEffect(() => () => {
+    setPersonSpot(seed, null);
+    ring.geometry.dispose();
+    (ring.material as THREE.Material).dispose();
+  }, [seed, ring]);
+  const spot = useMemo(() => new THREE.Vector3(), []);
+  useFrame(() => {
+    const g = group.current;
+    setPersonSpot(seed, g?.visible ? g.getWorldPosition(spot) : null);
+  });
 
   useEffect(() => {
     const person: Encounter = { group: group.current!, seated: 0, inside: false, chat: -1, until: 0, ready: 0, moving: false, reply: false };
@@ -175,7 +212,15 @@ function Walker({ map, seed, occupied, crowd, home }: { home?: Placed; crowd: Cr
     const person = crowd.get(seed);
     if (person) person.moving = false;
     const dt = Math.min(rawDt, 0.1);
-    g.visible = !!w || !!home || !!person?.trip;
+    g.visible = (!!w || !!home || !!person?.trip) && !person?.away;
+    gear.hide();
+    tools.hide();
+    bakery.hide();
+    if (person?.actor) {
+      person.actor.getWorldPosition(g.position);
+      g.rotation.y = crewYaw(person.actor);
+      return;
+    }
     if (person?.trip) {
       const trip = person.trip;
       if (stepTrip(person, dt, SPEED)) {
@@ -184,11 +229,15 @@ function Walker({ map, seed, occupied, crowd, home }: { home?: Placed; crowd: Cr
       } else {
         stride?.stop();
         sit(trip.bend, trip.goal.height || trip.original.height || 0.058);
-        if (person.chat >= 0) {
+        if (person.fishing !== undefined) gear.pose(person.fishing, false);
+        else if (person.chat >= 0) {
           converse(obj, person.chat, seed === 2);
           bubble(person.chat, seed === 2, camera.zoom, !!trip.goal.height);
         }
       }
+      if (person.batch) bakery.pose(person.batch);
+      if (person.farming) tools.pose(person.farming);
+      if (person.carrying) gear.pose(0, true, person.unload);
       return;
     }
     if (person) {
@@ -348,40 +397,113 @@ function Walker({ map, seed, occupied, crowd, home }: { home?: Placed; crowd: Cr
   return (
     <group ref={group} name={`Bewoner-${seed}`} visible={false}>
       <primitive object={obj} />
+      <primitive object={bakery.rig} />
+      <primitive object={tools.rig} />
+      <primitive object={gear.rig} />
     </group>
   );
 }
 
 export type Orders = {
-  command: { order: Order } | null;
+  command: BreadOrder | GrainOrder | { order: Order } | { order: 'Vissen'; id: string; deliver: () => void } | null;
   finishOrder: (error?: string) => void;
 };
 
-export function Walkers({ map, command, finishOrder }: { map: StadMap } & Orders) {
+export function Walkers({ tree, map, command, finishOrder, work = null, settle = false }: { tree?: TreeTrip; map: StadMap; work?: WorkTarget | null;
+  /** Spel: geen doelloos rondzwerven; tussen het vissen, klussen en slapen door zitten ze bij het vuur. */
+  settle?: boolean } & Orders) {
   const crowd = useMemo<Crowd>(() => new Map(), []);
   const occupied = useMemo(() => new Map<string, number>(), []);
   const camp = [...map.items.values()].find(item => item.type === 'kampvuur');
-  const home = camp && !reachableDestinations(map, camp.anchor).length ? camp : undefined;
+  const home = camp && (settle || !reachableDestinations(map, camp.anchor).length) ? camp : undefined;
   const n = destinations(map).length;
   const count = home ? 2 : n < 2 ? 0 : Math.min(3, Math.max(2, Math.ceil(n / 2)));
   const active = useRef<Orders['command']>(null);
+  // werk tijdens het rusten: heen, aan het werk, of terug naar het vuur
+  const job = useRef<{ target: WorkTarget | null; phase: 'heen' | 'werk' | 'terug' | null }>({ target: null, phase: null });
+  const batch = useRef<ReturnType<typeof startBatch>>(null);
+  const farm = useRef<ReturnType<typeof startFarm>>(null);
+  const fishing = useRef<ReturnType<typeof fishingPlan>>(null);
+  const currentTree = useRef<TreeTrip | null>(null);
   const started = useRef<StadMap | null>(null);
 
   // Plan samen vóór de individuele animaties. Een bewoner maakt een deurpassage eerst af.
   useFrame((_, rawDt) => {
     const first = crowd.get(1), second = crowd.get(2);
     if (!first || !second) {
+      if (tree && !count) setTreePhase(tree, 'alone');
       if (command && !count) finishOrder('Plaats een kampvuur of verbind twee gebouwen met een pad.');
       return;
     }
     const pair: [Encounter, Encounter] = [first, second];
-    if (started.current && started.current !== map) {
+    if (currentTree.current && currentTree.current !== tree) {
       for (const p of pair) {
-        p.trip = undefined;
-        p.chat = -1;
+        if (p.actor) p.trip?.trail.pop(); // vanaf de laatste werkpose direct naar de toegang
+        p.actor = undefined;
+        p.away = false;
+        if (p.trip) goBack(p);
       }
+      currentTree.current = null;
+    }
+    if (currentTree.current) {
+      if (tree?.phase === 'walking' && pair.every(p => p.trip?.settled)) {
+        setTreePhase(tree, 'playing');
+        pair.forEach((p, i) => {
+          p.actor = tree.roots![i];
+          p.away = true;
+        });
+      }
+      return;
+    }
+    // Een eigen groeistap laat de route intact. Andere kaartwijzigingen breken de tocht af.
+    if (farm.current && started.current && started.current !== map) {
+      const old = started.current;
+      const { stage, plan } = farm.current;
+      const field = map.items.get(plan.field.id);
+      if (field?.anchor === plan.field.anchor && field.stage === stage && field.type === 'graanakker'
+          && old.cells === map.cells && old.items.size === map.items.size
+          && [...old.items].every(([id, item]) => id === field.id || item === map.items.get(id))) {
+        started.current = map;
+      }
+    }
+    if (active.current && (!command || work || tree || (started.current && started.current !== map))) {
+      if (batch.current) {
+        releaseBatch(pair, batch.current);
+        batch.current = null;
+      }
+      if (farm.current) {
+        stopFarm(pair, started.current?.items.get(farm.current.plan.field.id));
+        farm.current = null;
+      }
+      for (const p of pair) {
+        p.fishing = undefined;
+        p.unload = undefined;
+        p.carrying = false;
+        p.chat = -1;
+        if (p.trip) goBack(p);
+      }
+      fishing.current = null;
       active.current = started.current = null;
       finishOrder();
+      return;
+    }
+    if (!active.current && !job.current.phase && first.trip?.returning) {
+      if (pair.every(p => p.trip?.settled)) for (const p of pair) p.trip = undefined;
+      return;
+    }
+    if (tree && tree.phase !== 'alone') {
+      if (followWork(map, pair, null, job.current)) return;
+      if (pair.some(p => p.inside || !p.group.visible)) return;
+      approachTree(map, pair, tree);
+      if (tree.phase === 'walking') currentTree.current = tree;
+      return;
+    }
+    if (active.current?.order === 'Vissen' && !started.current && first.trip?.returning) started.current = map;
+    if (followWork(map, pair, work, job.current)) {
+      if (active.current) {
+        active.current = started.current = null;
+        finishOrder();
+      }
       return;
     }
     if (command && command !== active.current) {
@@ -392,7 +514,28 @@ export function Walkers({ map, command, finishOrder }: { map: StadMap } & Orders
         }
         return;
       }
-      if (!assignOrder(map, pair, command.order)) {
+      if (active.current?.order === 'Vissen' || active.current?.order === 'Graan' || active.current?.order === 'Bakken') return;
+      if (command.order === 'Bakken') {
+        batch.current = startBatch(map, pair, command.id);
+        if (!batch.current) {
+          finishOrder('Houd de ingang van de molen vrij en zorg voor een bereikbare kraam met minstens twee graan.');
+          return;
+        }
+      } else if (command.order === 'Graan') {
+        farm.current = startFarm(map, pair, command.id);
+        if (!farm.current) {
+          finishOrder('Zorg voor een bereikbare vrije tegel naast de graanakker.');
+          return;
+        }
+      } else if (command.order === 'Vissen') {
+        const plan = fishingPlan(map, [standingOn(first), standingOn(second)], command.id);
+        if (!plan) {
+          finishOrder('Zorg voor een vrije oever en een bereikbare plek naast de voedselkraam.');
+          return;
+        }
+        fishing.current = plan;
+        assignRoutes(map, pair, plan.routes, plan.water);
+      } else if (!assignOrder(map, pair, command.order)) {
         finishOrder(command.order === 'Kampvuur' ? 'Geen kampvuur bereikbaar voor allebei.' : 'Geen gezamenlijke plek bereikbaar.');
         return;
       }
@@ -406,8 +549,54 @@ export function Walkers({ map, command, finishOrder }: { map: StadMap } & Orders
     if (!first.trip?.settled || !second.trip?.settled) return;
     if (first.trip.returning) {
       for (const p of pair) p.trip = undefined;
+      const waiting = farm.current && !farm.current.plan.delivery;
+      farm.current = null;
       active.current = started.current = null;
-      finishOrder();
+      finishOrder(waiting ? 'Het graan is rijp. Maak een voedselkraam bereikbaar om te oogsten.' : undefined);
+      return;
+    }
+    if (batch.current && active.current?.order === 'Bakken') {
+      stepBatch(map, pair, batch.current, active.current, Math.min(rawDt, .1));
+      if (first.trip.returning) batch.current = started.current = null;
+      return;
+    }
+    if (farm.current && active.current?.order === 'Graan') {
+      stepFarm(map, pair, active.current, farm.current, Math.min(rawDt, .1));
+      if (first.trip.returning) started.current = null;
+      return;
+    }
+    const plan = fishing.current;
+    if (plan && active.current?.order === 'Vissen') {
+      if (first.carrying) {
+        const elapsed = (first.unload?.seconds ?? 0) + Math.min(rawDt, .1);
+        if (elapsed < UNLOAD_SECONDS) {
+          pair.forEach((p, i) => {
+            p.unload ??= unloadTarget(map.items.get(plan.id)!, i);
+            p.unload.seconds = elapsed;
+          });
+          return;
+        }
+        for (const p of pair) {
+          p.unload = undefined;
+          p.carrying = false;
+          goBack(p);
+        }
+        active.current.deliver();
+        fishing.current = null;
+        // De voorraadwijziging verandert geen enkele looproute.
+        started.current = null;
+      } else {
+        const t = (first.fishing ?? 0) + Math.min(rawDt, .1);
+        first.fishing = second.fishing = t;
+        if (t >= FISH_SECONDS) {
+          for (const p of pair) {
+            p.fishing = undefined;
+            p.carrying = true;
+          }
+          assignRoutes(map, pair, [plan.delivery, plan.delivery], plan.stall);
+          approachCrate(pair, map.items.get(plan.id)!);
+        }
+      }
       return;
     }
     const elapsed = Math.max(0, first.chat) + Math.min(rawDt, 0.1);
@@ -426,4 +615,48 @@ export function Walkers({ map, command, finishOrder }: { map: StadMap } & Orders
       ))}
     </group>
   );
+}
+
+/**
+ * Het duo loopt naar de taak die het rusten ze geeft, werkt daar, en loopt daarna terug
+ * naar het vuur. Geeft true zolang dit de bewoners bezighoudt (dan geen andere opdrachten).
+ */
+function followWork(map: StadMap, pair: [Encounter, Encounter], work: WorkTarget | null,
+  job: { target: WorkTarget | null; phase: 'heen' | 'werk' | 'terug' | null }): boolean {
+  if ((work?.key ?? null) !== (job.target?.key ?? null)) {
+    // eerst een deurpassage afmaken, en pas beginnen als ze echt ergens staan
+    if (pair.some(p => p.inside || (!p.group.visible && !p.away))) return !!job.phase;
+    for (const p of pair) {
+      p.away = false;
+      p.chat = -1;
+      p.until = 0;
+    }
+    setCrewAt(null);
+    setArrived(null);
+    if (work) {
+      const routes = workRoutes(map, [standingOn(pair[0]), standingOn(pair[1])], work.site);
+      if (routes) assignRoutes(map, pair, routes, work.site);
+      job.phase = routes ? 'heen' : null;
+    } else if (job.target) {
+      for (const p of pair) if (p.trip) goBack(p);
+      job.phase = 'terug';
+    }
+    job.target = work;
+    return !!job.phase;
+  }
+  const settled = pair.every(p => p.trip?.settled);
+  if (job.phase === 'heen' && settled) {
+    job.phase = 'werk';
+    setArrived(job.target?.key ?? null);
+    // bij een bouwplek neemt de werkanimatie het over; bij kappen en planten blijven ze zelf staan
+    if (job.target?.item && map.items.has(job.target.item)) {
+      setCrewAt(job.target.item);
+      for (const p of pair) p.away = true;
+    }
+  }
+  if (job.phase === 'terug' && (settled || pair.some(p => !p.trip))) {
+    for (const p of pair) p.trip = undefined;
+    job.phase = null;
+  }
+  return !!job.phase;
 }

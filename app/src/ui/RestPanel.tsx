@@ -1,149 +1,147 @@
 /**
- * Het rustpaneel: een zwevend kaartje over de kaart met de rustcirkel erop.
- *   A  bij het kampvuur: draai de cirkel, kies een bouwplan, tik het vuur om te rusten;
- *   B  rusten: de streepjes doven één voor één, de kaart blijft zichtbaar;
- *   C  terug: wat de ronde opleverde.
- * Zie docs/rusten-en-progressie.md §2–3.
+ * Het rustpaneel: tijd zonder socials levert rusttijd op (⏳), die gebruik je om te bouwen.
+ *   A  bij het kampvuur: kies met de schuif tot hoe laat (09:00–24:00) en of je pauzes wilt;
+ *   B  rusten: de tijd loopt af, met pauzes van 10 of 15 minuten per 2 uur;
+ *   C  terug: zoveel rusttijd erbij → Bouwen.
+ * Het paneel klapt in tot één regel. Regels in core/rest.ts, prijzen in state/energy.ts.
  */
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { ReactNode, useEffect, useState } from 'react';
-import { Animated, Image, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { Animated, Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { ITEMS } from '../core/catalog';
 import { StadMap } from '../core/map';
-import {
-  MAX_MINUTES,
-  SNAP_MINUTES,
-  clampMinutes,
-  forecast,
-  nextUnlock,
-  projectCost,
-  projectItem,
-  projectRemaining,
-  roundEnd,
-  roundFraction,
-  stageForWood,
-  unlockedPlans,
-} from '../core/rest';
+import { PAUSE_LENGTHS, forecast, pauseAt, pausesIn, roundEnd, roundFraction } from '../core/rest';
+import { formatTime } from '../state/energy';
 import { RestControls } from '../state/useRest';
-import { ITEM_ICONS } from './icons';
-import { DialMarker, RestDial } from './RestDial';
+import { DAY_END, DAY_START, TIME_STEP, TimeSlider, clockOf } from './TimeSlider';
 import { UI } from './theme';
 
 type Props = {
   rest: RestControls;
   map: StadMap;
   bottomInset: number;
-  /** Begin met plaatsen: het item-gereedschap kiezen. null = terug naar kijken. */
-  onPlace: (type: keyof typeof ITEMS | null) => void;
-  /** Hoogte van het paneel (met de cirkel) en hoeveel de cirkel boven het kaartje uitsteekt. */
+  /** Hoogte van het paneel, en hoeveel daarvan de kaart eronder mag doorlopen. */
   onHeight: (h: number, overlap: number) => void;
+  /** Naar de bouwmodus om rusttijd uit te geven. */
+  onBuild: () => void;
+  /** Testen: alles wissen en opnieuw beginnen. */
+  onReset?: () => void;
+  /** Werkbank: begin met zoveel minuten vanaf nu in plaats van de bewaarde eindtijd. */
+  startMinutes?: number;
 };
 
-const MINUTES_KEY = 'stadje:rust:minuten';
-const WOOD = ITEM_ICONS.houtstapel;
-const FIRE = ITEM_ICONS.kampvuur;
+const UNTIL_KEY = 'stadje:rust:tot';
+const PAUSE_KEY = 'stadje:rust:pauze';
 
-export function RestPanel({ rest, map, bottomInset, onPlace, onHeight }: Props) {
+function minuteOfDay(ms: number): number {
+  const d = new Date(ms);
+  return d.getHours() * 60 + d.getMinutes() + d.getSeconds() / 60;
+}
+
+/** Ms-tijdstip van vandaag om dit minuutnummer. */
+function todayAt(now: number, minute: number): number {
+  const d = new Date(now);
+  d.setHours(0, 0, 0, 0);
+  return d.getTime() + minute * 60_000;
+}
+
+/** Afteltekst: 5:12:30 of 12:05. */
+function countdown(seconds: number): string {
+  const s = Math.max(0, Math.ceil(seconds));
+  const h = Math.floor(s / 3600);
+  const mm = String(Math.floor((s % 3600) / 60)).padStart(h ? 2 : 1, '0');
+  const ss = String(s % 60).padStart(2, '0');
+  return h ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+}
+
+export function RestPanel({ rest, map, bottomInset, onHeight, onBuild, onReset, startMinutes }: Props) {
   const { progress } = rest;
-  const { width } = useWindowDimensions();
-  const [minutes, setMinutes] = useState(25);
-  const [fast, setFast] = useState(false);
+  const now = rest.now;
+  // vroegst kiesbare eindtijd: minstens een kwartier vanaf nu, op een kwartier afgerond
+  const earliest = Math.max(DAY_START, Math.ceil((minuteOfDay(now) + TIME_STEP) / TIME_STEP) * TIME_STEP);
+  const [until, setUntil] = useState(() =>
+    startMinutes ? Math.min(DAY_END, Math.ceil((minuteOfDay(now) + startMinutes) / TIME_STEP) * TIME_STEP) : 17 * 60);
+  const [pause, setPause] = useState(0);
+  // testsnelheid: seconden per rustminuut (60 = echt)
+  const [speed, setSpeed] = useState(60);
+  const [open, setOpen] = useState(true);
+  const [testing, setTesting] = useState(false);
   const [confirmStop, setConfirmStop] = useState(false);
+  const [confirmReset, setConfirmReset] = useState(false);
 
-  // de laatst gekozen tijd blijft staan
+  // de laatst gekozen eindtijd en pauze blijven staan
   useEffect(() => {
-    AsyncStorage.getItem(MINUTES_KEY)
-      .then((t) => t && setMinutes(clampMinutes(Number(t) || 25)))
+    if (startMinutes) return;
+    AsyncStorage.multiGet([UNTIL_KEY, PAUSE_KEY])
+      .then(([[, u], [, p]]) => {
+        if (u && Number(u) >= DAY_START && Number(u) <= DAY_END) setUntil(Number(u));
+        if (p && (PAUSE_LENGTHS as readonly number[]).includes(Number(p))) setPause(Number(p));
+      })
       .catch(() => undefined);
-  }, []);
-  const choose = (m: number) => {
-    setMinutes(m);
-    AsyncStorage.setItem(MINUTES_KEY, String(m)).catch(() => undefined);
+  }, [startMinutes]);
+  const chooseUntil = (m: number) => {
+    setUntil(m);
+    AsyncStorage.setItem(UNTIL_KEY, String(m)).catch(() => undefined);
+  };
+  const choosePause = (m: number) => {
+    setPause(m);
+    AsyncStorage.setItem(PAUSE_KEY, String(m)).catch(() => undefined);
   };
 
   if (!progress) return null;
 
-  const cardWidth = Math.min(width - 20, 420);
-  const big = Math.min(250, cardWidth - 120);
-  const frame = (key: string, size: number, dial: ReactNode, body: ReactNode) => (
-    <View
-      pointerEvents="box-none"
-      style={[styles.frame, { paddingBottom: 10 + bottomInset }]}
-      onLayout={(e) => onHeight(e.nativeEvent.layout.height, size * 0.55)}
-    >
-      <Appear key={key} style={{ width: cardWidth }}>
-        <View style={[styles.card, { marginTop: size * 0.55, paddingTop: size * 0.45 + 10 }]}>{body}</View>
-        <View pointerEvents="box-none" style={styles.dialSlot}>
-          {dial}
-        </View>
+  const energy = progress.energy ?? 0;
+  const sheet = (key: string, body: ReactNode, collapsed?: ReactNode) => (
+    <View pointerEvents="box-none" style={[styles.frame, { paddingBottom: 8 + bottomInset }]} onLayout={(e) => onHeight(e.nativeEvent.layout.height, e.nativeEvent.layout.height * 0.7)}>
+      <Appear key={`${key}:${open || !collapsed}`} style={{ width: '100%', maxWidth: 420, paddingHorizontal: 8 }}>
+        {collapsed && !open ? (
+          <View style={[styles.sheet, styles.mini]}>
+            {collapsed}
+            <Pressable accessibilityRole="button" accessibilityLabel="Paneel uitklappen" hitSlop={8} onPress={() => setOpen(true)} style={styles.fold}>
+              <Text style={styles.foldLabel}>▴</Text>
+            </Pressable>
+          </View>
+        ) : (
+          <View style={styles.sheet}>
+            {collapsed && (
+              <Pressable accessibilityRole="button" accessibilityLabel="Paneel inklappen" hitSlop={8} onPress={() => setOpen(false)} style={[styles.fold, styles.foldTop]}>
+                <Text style={styles.foldLabel}>▾</Text>
+              </Pressable>
+            )}
+            {body}
+          </View>
+        )}
       </Appear>
     </View>
   );
 
-  // wachten op een plek op de kaart: alleen een klein briefje, de kaart blijft vrij
-  if (rest.pending) {
-    return (
-      <View pointerEvents="box-none" style={[styles.frame, { paddingBottom: 14 + bottomInset }]} onLayout={(e) => onHeight(e.nativeEvent.layout.height, 0)}>
-        <Appear key="plek" style={styles.pill}>
-          <Image source={ITEM_ICONS[rest.pending]} style={styles.pillIcon} resizeMode="contain" />
-          <Text style={styles.pillText}>Tik een plek voor {ITEMS[rest.pending].name}</Text>
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => {
-              rest.choosePlan(null);
-              onPlace(null);
-            }}
-            style={({ pressed }) => [styles.pillButton, pressed && styles.pressed]}
-          >
-            <Text style={styles.pillButtonText}>Annuleer</Text>
-          </Pressable>
-        </Appear>
-      </View>
-    );
-  }
-
   // C: terug van het rusten
   if (progress.result) {
     const r = progress.result;
-    const news = [
-      r.built > 0 ? `${r.built} hout in de steiger` : null,
-      r.saved > 0 ? `${r.saved} hout op de stapel` : null,
-      r.cuts?.length ? (r.cuts.length === 1 ? '1 boom gekapt' : `${r.cuts.length} bomen gekapt`) : null,
-      r.discovered ? `${r.discovered} nieuwe tegels verkend` : null,
-    ].filter(Boolean) as string[];
-    const highlights = [
-      r.finished ? `${ITEMS[r.finished].name} is af!` : null,
-      ...r.unlocked.map((t) => `Nieuw bouwplan: ${ITEMS[t].name}`),
-    ].filter(Boolean) as string[];
-    const size = big * 0.82;
-    return frame(
+    const gained = r.stored ?? 0;
+    return sheet(
       'terug',
-      size,
-      <RestDial
-        size={size}
-        lit={r.minutes}
-        mode="klaar"
-        onCenterPress={rest.dismissResult}
-        centerLabel="Verder"
-        center={
-          <>
-            <Text style={styles.hubBig}>+{r.wood}</Text>
-            <Text style={styles.hubSmall}>hout</Text>
-          </>
-        }
-      />,
       <>
-        <Text style={styles.kicker}>Terug van {r.minutes} minuten rust</Text>
-        {highlights.map((h) => (
-          <Text key={h} style={styles.highlight}>
-            {h}
-          </Text>
-        ))}
-        {news.length > 0 && <Text style={styles.line}>{news.join(' · ')}</Text>}
-        <Pressable accessibilityRole="button" onPress={rest.dismissResult} style={({ pressed }) => [styles.primary, pressed && styles.pressed]}>
-          <Text style={styles.primaryLabel}>Verder</Text>
-        </Pressable>
+        <Text style={styles.kicker}>{r.stopped ? 'Vroeg gestopt' : `${formatTime(r.rested ?? r.minutes)} zonder socials`}</Text>
+        <View style={styles.bigEnergy}>
+          <Text style={styles.bigEnergyText}>⏳ {gained >= 0 ? `+${formatTime(gained)}` : `−${formatTime(-gained)}`}</Text>
+          <Text style={styles.soft}>nu {formatTime(energy)} gespaard{r.caught ? ` · ${r.caught} 🐟 gevangen` : ''}{r.eaten || r.fishEaten ? ` · gegeten: ${[r.fishEaten ? `${r.fishEaten} 🐟` : '', r.eaten ? `${r.eaten} 🫐` : ''].filter(Boolean).join(' ')}` : ''}</Text>
+        </View>
+        <View style={styles.actions}>
+          <Pressable accessibilityRole="button" onPress={rest.dismissResult} style={({ pressed }) => [styles.secondary, pressed && styles.pressed]}>
+            <Text style={styles.secondaryLabel}>Later</Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              rest.dismissResult();
+              onBuild();
+            }}
+            style={({ pressed }) => [styles.go, { flex: 1 }, pressed && styles.pressed]}
+          >
+            <Text style={styles.goLabel}>Bouwen</Text>
+          </Pressable>
+        </View>
       </>,
     );
   }
@@ -151,174 +149,156 @@ export function RestPanel({ rest, map, bottomInset, onPlace, onHeight }: Props) 
   // B: rusten
   if (progress.round) {
     const round = progress.round;
-    const left = Math.max(0, roundEnd(round) - rest.now);
-    const secs = Math.ceil(left / 1000);
-    // in testmodus telt één seconde als een minuut
-    const shown = round.secondsPerMinute === 60 ? secs : secs * 60;
-    const clock = `${Math.floor(shown / 60)}:${String(shown % 60).padStart(2, '0')}`;
-    const project = progress.project;
-    const task = project ? `De bewoners bouwen aan ${ITEMS[project.type].name}` : 'De bewoners halen hout uit het bos';
-    const size = big * 0.78;
-    return frame(
+    const fraction = roundFraction(round, now);
+    const elapsed = round.minutes * fraction;
+    // aftellen in speeltijd: in testmodus gaat een seconde voor een minuut of een uur
+    const left = ((roundEnd(round) - now) / 1000) * (60 / round.secondsPerMinute);
+    const endClock = clockOf(minuteOfDay(round.start + round.minutes * 60_000));
+    const p = pauseAt(round, elapsed);
+    const clockAt = (min: number) => clockOf(minuteOfDay(round.start + min * 60_000));
+    // wat er tot nu toe gespaard is, met honger, kou en pauzes meegerekend
+    const earning = forecast(progress, map, elapsed).energy;
+    const speedLabel = round.secondsPerMinute === 60 ? null : round.secondsPerMinute < 1 ? '⏭ heel snel' : '⏩ snel';
+    const stopButton = (
+      <Pressable
+        accessibilityRole="button"
+        onPress={() => {
+          if (confirmStop) {
+            setConfirmStop(false);
+            rest.stop();
+          } else setConfirmStop(true);
+        }}
+        style={({ pressed }) => [styles.stop, confirmStop && styles.stopConfirm, pressed && styles.pressed]}
+      >
+        <Text style={[styles.stopLabel, confirmStop && { color: UI.paper }]}>{confirmStop ? 'Stoppen? Dan krijg je niets' : 'Stoppen'}</Text>
+      </Pressable>
+    );
+    return sheet(
       'rust',
-      size,
-      <RestDial
-        size={size}
-        lit={round.minutes * (1 - roundFraction(round, rest.now))}
-        mode="brand"
-        center={
-          <>
-            <Text style={styles.hubClock}>{clock}</Text>
-            <Text style={styles.hubSmall}>{round.secondsPerMinute === 60 ? 'rusten' : 'rusten · snel'}</Text>
-          </>
-        }
-      />,
       <>
-        <Text style={styles.task}>{task}</Text>
-        <Pressable
-          accessibilityRole="button"
-          onPress={() => {
-            if (confirmStop) {
-              setConfirmStop(false);
-              rest.stop();
-            } else setConfirmStop(true);
-          }}
-          style={({ pressed }) => [styles.stop, confirmStop && styles.stopConfirm, pressed && styles.pressed]}
-        >
-          <Text style={[styles.stopLabel, confirmStop && { color: UI.paper }]}>
-            {confirmStop ? 'Toch stoppen? Deze ronde levert dan niets op' : 'Stoppen'}
+        <View style={styles.head}>
+          <Text style={styles.kicker}>{p?.now ? '☕ Pauze' : 'Focus'}{speedLabel ? ` · ${speedLabel}` : ''}</Text>
+          <Text style={styles.bigClock}>{p?.now ? countdown((p.start + p.length - elapsed) * 60) : countdown(left)}</Text>
+          <Text style={styles.soft}>
+            {p?.now ? `pauze tot ${clockAt(p.start + p.length)}` : `tot ${endClock}`} · <Text style={styles.gain}>⏳ +{formatTime(earning)}</Text>
           </Text>
-        </Pressable>
+        </View>
+        <View style={styles.progress}>
+          <View style={[styles.progressFill, { width: `${fraction * 100}%` }]} />
+          {pausesIn(round.minutes, round.pause).map((x) => (
+            <View key={x.start} style={[styles.pauseMark, { left: `${(x.start / round.minutes) * 100}%`, width: `${(x.length / round.minutes) * 100}%` }]} />
+          ))}
+        </View>
+        {stopButton}
       </>,
+      <Text style={styles.miniText} numberOfLines={1}>
+        {p?.now ? '☕ Pauze' : 'Focus'} · {countdown(left)} · ⏳ +{formatTime(earning)}
+      </Text>,
     );
   }
 
   // A: bij het kampvuur
-  const project = progress.project;
-  const site = projectItem(map, project);
-  const plans = unlockedPlans(progress.totalMinutes).filter((p) => p.cost > 0 || !hasItem(map, p.type));
-  const next = nextUnlock(progress.totalMinutes);
-  const f = forecast(progress, minutes);
-  const outcome = [
-    f.finishes && project ? `${ITEMS[project.type].name} af` : f.built > 0 ? `${f.built} in de steiger` : null,
-    f.saved > 0 ? `+${f.saved} hout` : null,
-    ...f.unlocks.map((t) => `nieuw: ${ITEMS[t].name}`),
-  ].filter(Boolean);
-  const markers: DialMarker[] = [];
-  if (project && site && projectRemaining(project) > 0 && projectRemaining(project) <= MAX_MINUTES)
-    markers.push({ minute: projectRemaining(project), icon: ITEM_ICONS[project.type], label: `${ITEMS[project.type].name} af` });
-  if (next && next.unlockAt - progress.totalMinutes <= MAX_MINUTES)
-    markers.push({ minute: next.unlockAt - progress.totalMinutes, glyph: '🔒', label: `Nieuw bouwplan: ${ITEMS[next.type].name}` });
-
-  return frame(
+  const tooLate = earliest > DAY_END;
+  const target = Math.min(DAY_END, Math.max(earliest, until));
+  const minutes = Math.round((todayAt(now, target) - now) / 60_000);
+  const pauses = pausesIn(minutes, pause);
+  const gain = forecast(progress, map, minutes).energy;
+  // op het moment van tikken uitrekenen, zodat de ronde precies om de gekozen tijd eindigt
+  const start = () => rest.start((todayAt(Date.now(), target) - Date.now()) / 60_000, speed, pause || undefined);
+  const startButton = (flex: boolean) => (
+    <Pressable
+      accessibilityRole="button"
+      disabled={tooLate}
+      onPress={start}
+      style={({ pressed }) => [styles.go, flex && { flex: 1 }, tooLate && styles.disabled, pressed && styles.pressed]}
+    >
+      <Text style={styles.goLabel}>Focussen</Text>
+    </Pressable>
+  );
+  const testOn = speed !== 60;
+  return sheet(
     'kampvuur',
-    big,
-    <RestDial
-      size={big}
-      lit={minutes}
-      value={minutes}
-      onChange={choose}
-      mode="kies"
-      snaps={SNAP_MINUTES}
-      markers={markers}
-      onCenterPress={() => rest.start(minutes, fast)}
-      centerLabel={`Rust ${minutes} minuten`}
-      center={
-        <>
-          <Image source={FIRE} style={styles.hubFire} resizeMode="contain" />
-          <Text style={styles.hubBig}>{minutes}</Text>
-          <Text style={styles.hubSmall}>min · rust</Text>
-        </>
-      }
-    />,
     <>
-      <Text style={styles.outcome} numberOfLines={1}>
-        {outcome.length ? outcome.join(' · ') : `+${f.wood} hout`}
-      </Text>
-
-      {project && site ? (
-        <View style={styles.projectRow}>
-          <Image source={ITEM_ICONS[project.type]} style={styles.projectIcon} resizeMode="contain" />
-          <View style={{ flex: 1 }}>
-            <Text style={styles.projectName} numberOfLines={1}>
-              {ITEMS[project.type].name} ·{' '}
-              {ITEMS[project.type].stages?.[stageForWood(project.type, project.wood, projectCost(project))]?.name}
-            </Text>
-            <View style={styles.meter}>
-              <View style={[styles.meterFill, { width: `${(project.wood / projectCost(project)) * 100}%` }]} />
-            </View>
-          </View>
-          {projectRemaining(project) <= progress.wood ? (
-            <Pressable accessibilityRole="button" onPress={rest.finishNow} style={({ pressed }) => [styles.chipGo, pressed && styles.pressed]}>
-              <Text style={styles.chipGoLabel}>Afmaken · {projectRemaining(project)}</Text>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Testknoppen"
+        hitSlop={8}
+        onPress={() => setTesting(!testing)}
+        style={[styles.fold, styles.foldRight, testOn && styles.testChipOn]}
+      >
+        <Text style={[styles.foldLabel, testOn && { color: UI.paper }]}>⋯</Text>
+      </Pressable>
+      {testing && (
+        <View style={styles.testRow}>
+          {([[1, '⏩ 1m = 1s', 'Snel testen: 1 minuut is 1 seconde'], [1 / 60, '⏭ 1u = 1s', 'Heel snel testen: 1 uur is 1 seconde']] as const).map(([value, label, a11y]) => {
+            const on = speed === value;
+            return (
+              <Pressable
+                key={label}
+                onPress={() => setSpeed(on ? 60 : value)}
+                accessibilityRole="switch"
+                accessibilityLabel={a11y}
+                accessibilityState={{ checked: on }}
+                style={({ pressed }) => [styles.testChip, on && styles.testChipOn, pressed && styles.pressed]}
+              >
+                <Text style={[styles.testLabel, on && { color: UI.paper }]}>{label}</Text>
+              </Pressable>
+            );
+          })}
+          {onReset && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Alles opnieuw beginnen"
+              onPress={() => (confirmReset ? onReset() : setConfirmReset(true))}
+              style={({ pressed }) => [styles.testChip, confirmReset && styles.testChipDanger, pressed && styles.pressed]}
+            >
+              <Text style={[styles.testLabel, confirmReset && { color: UI.paper }]}>{confirmReset ? 'Zeker? ↺' : '↺'}</Text>
             </Pressable>
-          ) : (
-            <Text style={styles.small}>
-              {project.wood}/{projectCost(project)}
-            </Text>
           )}
         </View>
-      ) : (
-        (plans.length > 0 || next) && (
-          <View style={styles.plans}>
-            {plans.map((p) => (
-              <Pressable
-                key={p.type}
-                accessibilityRole="button"
-                accessibilityLabel={`Bouw ${ITEMS[p.type].name}`}
-                onPress={() => {
-                  rest.choosePlan(p.type);
-                  onPlace(p.type);
-                }}
-                style={({ pressed }) => [styles.plan, pressed && styles.pressed]}
-              >
-                <Image source={ITEM_ICONS[p.type]} style={styles.planIcon} resizeMode="contain" />
-                <View>
-                  <Text style={styles.planLabel} numberOfLines={1}>
-                    {ITEMS[p.type].name.replace(/^Het /, '')}
-                  </Text>
-                  <Text style={styles.small}>{p.cost ? `${p.cost} hout` : 'gratis'}</Text>
-                </View>
-              </Pressable>
-            ))}
-            {next && (
-              <View style={[styles.plan, styles.locked]}>
-                <Text style={styles.lock}>🔒</Text>
-                <View>
-                  <Text style={styles.planLabel} numberOfLines={1}>
-                    {ITEMS[next.type].name.replace(/^Het /, '')}
-                  </Text>
-                  <Text style={styles.small}>bij {next.unlockAt} min</Text>
-                </View>
-              </View>
-            )}
-          </View>
-        )
       )}
-
-      <View style={styles.footer}>
-        <View style={styles.stat}>
-          <Image source={WOOD} style={styles.statIcon} resizeMode="contain" />
-          <Text style={styles.statText}>{progress.wood}</Text>
-          <Text style={styles.statSoft}> · {progress.totalMinutes} min gerust</Text>
+      <View style={styles.head}>
+        <Text style={styles.kicker}>Focus tot</Text>
+        <Text style={styles.bigClock}>{tooLate ? '—' : clockOf(target)}</Text>
+        <Text style={styles.soft}>
+          {tooLate ? 'Te laat voor vandaag' : <Text style={styles.gain}>⏳ +{formatTime(gain)}</Text>}
+          {!tooLate && pauses.length ? ` · ${pauses.length} ${pauses.length === 1 ? 'pauze' : 'pauzes'}` : ''}
+        </Text>
+      </View>
+      {!tooLate && <TimeSlider value={target} min={earliest} onChange={chooseUntil} />}
+      <View style={styles.pauseRow}>
+        <Text style={styles.pauseTitle}>Pauze per 2 uur</Text>
+        <View style={styles.segment}>
+          {[0, ...PAUSE_LENGTHS].map((m) => (
+            <Pressable
+              key={m}
+              accessibilityRole="radio"
+              accessibilityLabel={m ? `Pauzes van ${m} minuten` : 'Geen pauzes'}
+              accessibilityState={{ checked: pause === m }}
+              onPress={() => choosePause(m)}
+              style={[styles.segmentItem, pause === m && styles.segmentOn]}
+            >
+              <Text style={[styles.segmentLabel, pause === m && styles.segmentLabelOn]}>{m ? `${m}m` : 'Geen'}</Text>
+            </Pressable>
+          ))}
         </View>
-        <Pressable
-          onPress={() => setFast(!fast)}
-          accessibilityRole="switch"
-          accessibilityLabel="Tijd versnellen (test)"
-          accessibilityState={{ checked: fast }}
-          style={[styles.fast, fast && styles.fastOn]}
-        >
-          <Text style={[styles.fastLabel, fast && { color: UI.paper }]}>{fast ? '1 min = 1 s' : 'snel'}</Text>
-        </Pressable>
+      </View>
+      <View style={styles.actions}>
+        {energy > 0 && (
+          <Pressable accessibilityRole="button" onPress={onBuild} style={({ pressed }) => [styles.secondary, pressed && styles.pressed]}>
+            <Text style={styles.secondaryLabel}>Bouwen</Text>
+          </Pressable>
+        )}
+        {startButton(true)}
       </View>
     </>,
+    <>
+      <Text style={styles.miniText} numberOfLines={1}>
+        {tooLate ? 'Te laat voor vandaag' : `Focus tot ${clockOf(target)} · ⏳ +${formatTime(gain)}`}
+      </Text>
+      {startButton(false)}
+    </>,
   );
-}
-
-function hasItem(map: StadMap, type: string) {
-  for (const item of map.items.values()) if (item.type === type) return true;
-  return false;
 }
 
 /** Schuift zacht omhoog en in beeld bij elke nieuwe stand. */
@@ -328,93 +308,62 @@ function Appear({ children, style }: { children: ReactNode; style?: object }) {
     Animated.spring(t, { toValue: 1, useNativeDriver: false, friction: 8, tension: 70 }).start();
   }, [t]);
   return (
-    <Animated.View
-      pointerEvents="box-none"
-      style={[style, { opacity: t, transform: [{ translateY: t.interpolate({ inputRange: [0, 1], outputRange: [40, 0] }) }] }]}
-    >
+    <Animated.View pointerEvents="box-none" style={[style, { opacity: t, transform: [{ translateY: t.interpolate({ inputRange: [0, 1], outputRange: [40, 0] }) }] }]}>
       {children}
     </Animated.View>
   );
 }
 
+export const PANEL_STYLE = {
+  backgroundColor: 'rgba(251, 245, 233, 0.96)',
+  borderRadius: 28,
+  shadowColor: '#3f2e22',
+  shadowOpacity: 0.18,
+  shadowRadius: 22,
+  shadowOffset: { width: 0, height: 8 },
+  elevation: 8,
+} as const;
+
 const styles = StyleSheet.create({
   frame: { position: 'absolute', left: 0, right: 0, bottom: 0, alignItems: 'center' },
-  card: {
-    backgroundColor: 'rgba(251, 245, 233, 0.95)',
-    borderRadius: 28,
-    paddingHorizontal: 18,
-    paddingBottom: 14,
-    gap: 10,
-    alignItems: 'stretch',
-    shadowColor: '#3f2e22',
-    shadowOpacity: 0.2,
-    shadowRadius: 22,
-    shadowOffset: { width: 0, height: 8 },
-    elevation: 8,
-  },
-  dialSlot: { position: 'absolute', top: 0, left: 0, right: 0, alignItems: 'center' },
-  hubFire: { width: 28, height: 22, marginBottom: -2 },
-  hubBig: { color: UI.paper, fontSize: 34, fontWeight: '900', lineHeight: 38, fontVariant: ['tabular-nums'] },
-  hubClock: { color: UI.paper, fontSize: 24, fontWeight: '900', fontVariant: ['tabular-nums'] },
-  hubSmall: { color: UI.gold, fontSize: 11, fontWeight: '700', letterSpacing: 0.5 },
+  sheet: { ...PANEL_STYLE, paddingHorizontal: 20, paddingVertical: 18, gap: 16 },
+  testRow: { flexDirection: 'row', justifyContent: 'center', gap: 6, marginTop: 30 },
+  testChip: { height: 28, paddingHorizontal: 10, borderRadius: 14, backgroundColor: UI.paperDim, alignItems: 'center', justifyContent: 'center' },
+  testChipOn: { backgroundColor: UI.gold },
+  testChipDanger: { backgroundColor: UI.danger },
+  testLabel: { color: UI.ink, fontSize: 12, fontWeight: '800' },
+  actions: { flexDirection: 'row', gap: 10 },
+  secondary: { height: 52, borderRadius: 26, paddingHorizontal: 18, backgroundColor: UI.paperDim, alignItems: 'center', justifyContent: 'center' },
+  secondaryLabel: { color: UI.ink, fontWeight: '800', fontSize: 15 },
+  go: { height: 52, borderRadius: 26, backgroundColor: UI.accent, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 24 },
+  goLabel: { color: UI.paper, fontWeight: '900', fontSize: 17, letterSpacing: 0.3 },
   kicker: { color: UI.inkSoft, fontWeight: '800', fontSize: 12, textTransform: 'uppercase', letterSpacing: 0.8, textAlign: 'center' },
-  outcome: { color: UI.ink, fontSize: 16, fontWeight: '700', textAlign: 'center' },
-  highlight: { color: UI.accent, fontWeight: '800', fontSize: 18, textAlign: 'center' },
-  line: { color: UI.inkSoft, fontSize: 14, textAlign: 'center' },
-  task: { color: UI.ink, fontSize: 15, fontWeight: '600', textAlign: 'center' },
-  small: { color: UI.inkSoft, fontSize: 12, fontWeight: '600' },
-  projectRow: { flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: UI.paperDim, borderRadius: 18, padding: 8 },
-  projectIcon: { width: 36, height: 36 },
-  projectName: { color: UI.ink, fontSize: 14, fontWeight: '700' },
-  meter: { height: 6, borderRadius: 3, backgroundColor: UI.line, marginTop: 5, overflow: 'hidden' },
-  meterFill: { height: 6, borderRadius: 3, backgroundColor: UI.gold },
-  plans: { flexDirection: 'row', gap: 8, justifyContent: 'center', flexWrap: 'wrap' },
-  plan: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingVertical: 6,
-    paddingLeft: 6,
-    paddingRight: 12,
-    borderRadius: 18,
-    backgroundColor: UI.paperDim,
-  },
-  locked: { opacity: 0.5 },
-  planIcon: { width: 30, height: 30 },
-  lock: { fontSize: 18, width: 30, textAlign: 'center' },
-  planLabel: { color: UI.ink, fontSize: 13, fontWeight: '700' },
-  footer: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  stat: { flexDirection: 'row', alignItems: 'center' },
-  statIcon: { width: 22, height: 22, marginRight: 4 },
-  statText: { color: UI.ink, fontWeight: '800', fontSize: 15 },
-  statSoft: { color: UI.inkSoft, fontSize: 13 },
-  fast: { paddingHorizontal: 12, paddingVertical: 5, borderRadius: 14, borderWidth: 1, borderColor: UI.line },
-  fastOn: { backgroundColor: UI.accent, borderColor: UI.accent },
-  fastLabel: { color: UI.inkSoft, fontWeight: '700', fontSize: 12 },
-  chipGo: { backgroundColor: UI.accent, borderRadius: 14, paddingHorizontal: 12, paddingVertical: 7 },
-  chipGoLabel: { color: UI.paper, fontWeight: '800', fontSize: 13 },
-  primary: { backgroundColor: UI.accent, borderRadius: 24, paddingVertical: 13, alignItems: 'center' },
-  primaryLabel: { color: UI.paper, fontWeight: '800', fontSize: 17 },
-  stop: { alignSelf: 'center', borderRadius: 20, paddingVertical: 9, paddingHorizontal: 22, backgroundColor: UI.paperDim },
+  bigEnergy: { alignItems: 'center', gap: 2 },
+  bigEnergyText: { color: UI.accent, fontSize: 40, fontWeight: '900', fontVariant: ['tabular-nums'] },
+  soft: { color: UI.inkSoft, fontSize: 13, fontWeight: '600' },
+  stop: { alignSelf: 'center', borderRadius: 18, paddingVertical: 6, paddingHorizontal: 16 },
   stopConfirm: { backgroundColor: UI.danger },
-  stopLabel: { color: UI.ink, fontWeight: '700', fontSize: 14 },
-  pill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    backgroundColor: 'rgba(251, 245, 233, 0.96)',
-    borderRadius: 26,
-    paddingVertical: 8,
-    paddingLeft: 10,
-    paddingRight: 8,
-    shadowColor: '#3f2e22',
-    shadowOpacity: 0.2,
-    shadowRadius: 14,
-    elevation: 6,
-  },
-  pillIcon: { width: 30, height: 30 },
-  pillText: { color: UI.ink, fontWeight: '700', fontSize: 14 },
-  pillButton: { backgroundColor: UI.paperDim, borderRadius: 18, paddingHorizontal: 12, paddingVertical: 7 },
-  pillButtonText: { color: UI.ink, fontWeight: '700', fontSize: 13 },
+  stopLabel: { color: UI.inkSoft, fontWeight: '800', fontSize: 14 },
   pressed: { opacity: 0.6 },
+  disabled: { opacity: 0.4 },
+  head: { alignItems: 'center', gap: 2, paddingTop: 4 },
+  gain: { color: UI.accent, fontWeight: '800' },
+  foldRight: { position: 'absolute', top: 12, right: 12, zIndex: 2 },
+  segment: { flexDirection: 'row', backgroundColor: UI.paperDim, borderRadius: 16, padding: 3 },
+  segmentItem: { height: 28, minWidth: 48, paddingHorizontal: 10, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
+  segmentOn: { backgroundColor: UI.paper, shadowColor: '#3f2e22', shadowOpacity: 0.12, shadowRadius: 3, shadowOffset: { width: 0, height: 1 }, elevation: 1 },
+  segmentLabel: { color: UI.inkSoft, fontSize: 13, fontWeight: '700' },
+  segmentLabelOn: { color: UI.ink, fontWeight: '800' },
+  bigClock: { color: UI.ink, fontSize: 40, fontWeight: '900', fontVariant: ['tabular-nums'] },
+  softCenter: { color: UI.inkSoft, fontSize: 13, fontWeight: '600', textAlign: 'center' },
+  pauseRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  pauseTitle: { color: UI.inkSoft, fontSize: 13, fontWeight: '700', marginRight: 'auto' },
+  progress: { height: 6, borderRadius: 3, backgroundColor: UI.line, overflow: 'hidden', marginHorizontal: 8 },
+  progressFill: { position: 'absolute', left: 0, top: 0, bottom: 0, backgroundColor: UI.accent },
+  pauseMark: { position: 'absolute', top: 0, bottom: 0, backgroundColor: UI.gold },
+  mini: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 10, paddingLeft: 18 },
+  miniText: { flex: 1, color: UI.ink, fontSize: 14, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  fold: { width: 32, height: 32, borderRadius: 16, backgroundColor: UI.paperDim, alignItems: 'center', justifyContent: 'center' },
+  foldTop: { position: 'absolute', top: 12, left: 12, zIndex: 2 },
+  foldLabel: { color: UI.ink, fontSize: 16, fontWeight: '900' },
 });

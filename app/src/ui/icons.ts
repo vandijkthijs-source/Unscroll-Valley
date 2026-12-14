@@ -2,6 +2,8 @@
 import { ItemTypeId } from '../core/catalog';
 
 export const ITEM_ICONS: Record<ItemTypeId, number> = {
+  sprokkelhut: require('../../assets/icons/sprokkelhut.png'),
+  voedsel: require('../../assets/icons/voedsel.png'),
   huis_trapgevel: require('../../assets/icons/huis_trapgevel.png'),
   bakkerij: require('../../assets/icons/bakkerij.png'),
   molen: require('../../assets/icons/molen.png'),

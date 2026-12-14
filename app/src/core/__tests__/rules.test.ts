@@ -126,7 +126,7 @@ describe('plaatsingsregels', () => {
     expect(validateMap(map)).toEqual([]);
   });
 
-  it('draaien kan niet als geen enkele andere stand past', () => {
+  it('een akker kan ook tussen bezette buren draaien', () => {
     let map = field(1);
     const placed = placeItem(map, 'graanakker', hex(1, -1), 0);
     map = okMap(placed);
@@ -137,7 +137,7 @@ describe('plaatsingsregels', () => {
       if (!own.has(hexKey(n)) && map.cells.has(hexKey(n))) map = okMap(placeItem(map, 'zwerfkeien', n));
     }
     const res = rotateItem(map, placed.id!);
-    expect(res.ok).toBe(false);
+    expect(res.ok).toBe(true);
   });
 
   it('bewerkingen veranderen de oude kaart niet', () => {
@@ -192,10 +192,10 @@ describe('plaatsingsregels', () => {
 describe('overlappingen', () => {
   const rotations = [0, 1, 2, 3, 4, 5];
 
-  it('voetafdrukken draaien mee en blijven aaneengesloten', () => {
+  it('de akker beslaat in elke stand één tegel', () => {
     for (const r of rotations) {
       const cells = footprintOf({ type: 'graanakker', anchor: C, rotation: r });
-      expect(new Set(cells.map(hexKey)).size).toBe(3);
+      expect(cells).toHaveLength(1);
       expect(cells[0]).toEqual(C);
     }
   });

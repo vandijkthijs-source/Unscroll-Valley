@@ -4,7 +4,7 @@ import { WATER, cellAt, itemAt, placeItem, placePath, setTerrain, validateMap } 
 import { START_PROGRESS, deserializeProgress, serializeProgress, settle, startRound, stopRound } from '../rest';
 import { deserializeMap, serializeMap } from '../serialize';
 import { forestCamp } from '../starter';
-import { field, okMap } from './helpers';
+import { field, okMap, withPiles } from './helpers';
 
 const fire = hex(0, 0);
 const tree = neighbor(fire, 0);
@@ -22,14 +22,16 @@ it.each(TREES)('kapt de bestaande %s en bewaart de stronk tot de volgende ronde'
   expect(cellAt(okMap(placePath(saved.map, tree)), tree)?.stump).toBeUndefined();
   expect(cellAt(okMap(placeItem(saved.map, 'lindenhuisje', tree)), tree)?.stump).toBeUndefined();
 });
-it('telt afgemaakte blokken samen zonder dubbel hout of extra bomen', () => {
+it('kapt niets vanzelf: zonder schaduwen blijft het bos staan en sparen ze energie', () => {
   const map = forestCamp();
   const one = settle(startRound(START_PROGRESS, 0, 5, 1), map, 5000);
   expect(one.progress.result?.cuts).toEqual([]);
   const p = deserializeProgress(serializeProgress(one.progress));
   const two = settle(startRound(p, 0, 15, 1), one.map, 15000);
-  expect(two.progress.result?.cuts).toHaveLength(2);
-  expect(two.progress.wood).toBe(20);
+  expect(two.progress.result?.cuts).toEqual([]);
+  expect(two.map.items.size).toBe(map.items.size);
+  expect(two.progress.wood).toBe(0);
+  expect(two.progress.energy).toBe(20);
   expect(validateMap(two.map)).toEqual([]);
   expect(settle(two.progress, two.map, 20000).map).toBe(two.map);
   const stopped = stopRound(startRound(p, 0, 15), map, 1000);
@@ -57,12 +59,12 @@ it('verkent na 15 minuten twee tegels achter de nevel zonder de kaart te oversch
 });
 
 it('laat het bos met rust zolang er schaduwen in de rij staan', () => {
-  const map = okMap(placeItem(camp(), 'els', tree));
+  const map = okMap(placeItem(withPiles(camp(), [hex(3, -3)]), 'els', tree));
   const house = { id: 'b1', kind: 'bouwen' as const, type: 'lindenhuisje' as const, q: -2, r: 0, rotation: 0, done: 0 };
-  const result = settle(startRound({ ...START_PROGRESS, blueprints: [house] }, 0, 25, 1), map, 25000);
-  // eerst 15 minuten sprokkelen voor het hout, dan bouwen; de els blijft staan
+  const result = settle(startRound({ ...START_PROGRESS, wood: 20, blueprints: [house] }, 0, 25, 1), map, 25000);
+  // het huisje komt af; de els blijft staan
   expect(itemAt(result.map, tree)?.type).toBe('els');
   expect(result.progress.result?.cuts).toEqual([]);
-  expect(result.progress.blueprints[0].done).toBe(20);
-  expect(result.progress.wood).toBe(0);
+  expect(result.progress.blueprints).toEqual([]);
+  expect(result.progress.wood).toBe(5);
 });

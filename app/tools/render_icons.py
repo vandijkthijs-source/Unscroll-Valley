@@ -18,11 +18,13 @@ APP = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 MODELS = os.path.join(APP, "assets", "models")
 OUT = os.path.join(APP, "assets", "icons")
 SIZE = 160
+sys.path.insert(0, os.path.join(APP, "tools"))
+from huizen import HUIZEN
 
 ITEMS = [
     "huis_trapgevel", "bakkerij", "molen", "brug", "zomereik", "els", "linde",
     "jonge_eik", "jonge_linde", "struweel_els", "struweel_linde", "zwerfkeien",
-    "veldbloemen", "graanakker", "kampvuur", "lindenhuisje",
+    "veldbloemen", "graanakker", "kampvuur", "lindenhuisje", "voedsel", *HUIZEN,
 ]
 
 # kijkrichting van de app-camera, in Blender-assen (three (x, y, z) -> (x, -z, y))
@@ -150,13 +152,21 @@ def strip(name, hex_color, length, width, z):
 def main():
     os.makedirs(OUT, exist_ok=True)
     scene, cam = setup_scene()
+    if sys.argv[-1] in HUIZEN or sys.argv[-1] in ("voedsel", "graanakker", "molen"):
+        scene.render.engine = "CYCLES"
+        scene.cycles.samples = 12
+        scene.cycles.use_denoising = False
 
     # "-- naam ...": alleen die items, zonder terreintegels
     args = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
     for name in args or ITEMS:
         clear_meshes()
-        bpy.ops.import_scene.gltf(filepath=os.path.join(MODELS, name + ".glb"))
+        bpy.ops.import_scene.gltf(filepath=os.path.join(MODELS, ("graan_rijp" if name == "graanakker" else name) + ".glb"))
         objs = list(bpy.context.selected_objects)
+        if name == "graanakker":
+            for obj in objs:
+                if obj.name.startswith("Hek_4_"):
+                    obj.hide_render = True
         if name == "molen":
             bpy.ops.import_scene.gltf(filepath=os.path.join(MODELS, "molen_wieken.glb"))
             objs += list(bpy.context.selected_objects)

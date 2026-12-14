@@ -15,6 +15,10 @@ export const MODEL_FILES = {
   brug_verbouwing: require('../../assets/models/brug_verbouwing.glb'),
   brug_werk: require('../../assets/models/brug_werk.glb'),
   els: require('../../assets/models/els.glb'),
+  graan_groen: require('../../assets/models/graan_groen.glb'),
+  graan_grond: require('../../assets/models/graan_grond.glb'),
+  graan_kiem: require('../../assets/models/graan_kiem.glb'),
+  graan_rijp: require('../../assets/models/graan_rijp.glb'),
   graanakker: require('../../assets/models/graanakker.glb'),
   groei_els: require('../../assets/models/groei_els.glb'),
   groei_jonge_eik: require('../../assets/models/groei_jonge_eik.glb'),
@@ -47,6 +51,7 @@ export const MODEL_FILES = {
   molen: require('../../assets/models/molen.glb'),
   molen_wieken: require('../../assets/models/molen_wieken.glb'),
   nevelland: require('../../assets/models/nevelland.glb'),
+  sprokkelhut: require('../../assets/models/sprokkelhut.glb'),
   stronk_els: require('../../assets/models/stronk_els.glb'),
   stronk_jonge_eik: require('../../assets/models/stronk_jonge_eik.glb'),
   stronk_jonge_linde: require('../../assets/models/stronk_jonge_linde.glb'),
@@ -56,6 +61,7 @@ export const MODEL_FILES = {
   struweel_linde: require('../../assets/models/struweel_linde.glb'),
   teun: require('../../assets/models/teun.glb'),
   veldbloemen: require('../../assets/models/veldbloemen.glb'),
+  voedsel: require('../../assets/models/voedsel.glb'),
   zomereik: require('../../assets/models/zomereik.glb'),
   zwerfkeien: require('../../assets/models/zwerfkeien.glb'),
 } as const;
@@ -65,9 +71,9 @@ export type ModelName = keyof typeof MODEL_FILES;
 export const MODEL_META = {
   "molen_wieken": {
     "pivot": [
-      0.4604,
-      0.986,
-      0.0881
+      0.3031,
+      0.8381,
+      0.1263
     ],
     "axis": [
       0.982,

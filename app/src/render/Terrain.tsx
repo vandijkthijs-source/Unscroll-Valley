@@ -1,11 +1,12 @@
 import { useFrame } from '@react-three/fiber';
-import { useEffect, useMemo, useRef } from 'react';
+import { memo, useEffect, useMemo } from 'react';
 import * as THREE from 'three';
 
 import { Hex, hexToPoint } from '../core/hex';
 import { StadMap } from '../core/map';
+import { TerrainPart, buildPart, terrainParts } from './terrainParts';
 import { PALETTE } from './palette';
-import { MeshData, buildTerrain } from './terrainGeometry';
+import { MeshData } from './terrainGeometry';
 
 function toGeometry(m: MeshData): THREE.BufferGeometry {
   const g = new THREE.BufferGeometry();
@@ -16,46 +17,35 @@ function toGeometry(m: MeshData): THREE.BufferGeometry {
   return g;
 }
 
-export function Terrain({ map }: { map: StadMap }) {
-  // elke bewerking levert een nieuwe kaart op; anders blijft de geometrie staan
+const grass = new THREE.MeshLambertMaterial({ vertexColors: true });
+const river = new THREE.MeshStandardMaterial({
+  vertexColors: true, roughness: .35, metalness: 0, emissive: PALETTE.beek2, emissiveIntensity: .06,
+});
+
+const Patch = memo(function Patch({ map, part }: { map: StadMap; part: TerrainPart }) {
   const geometry = useMemo(() => {
-    const { land, water } = buildTerrain(map);
-    return { land: toGeometry(land), water: toGeometry(water) };
-  }, [map]);
-
-  useEffect(
-    () => () => {
-      geometry.land.dispose();
-      geometry.water.dispose();
-    },
-    [geometry],
-  );
-
-  const waterMat = useRef<THREE.MeshStandardMaterial>(null);
-  useFrame(({ clock }) => {
-    // heel zacht glinsteren van het water
-    const m = waterMat.current;
-    if (m) m.emissiveIntensity = 0.06 + 0.03 * Math.sin(clock.elapsedTime * 1.3);
-  });
-
+    const { land, water } = buildPart(map, part);
+    return { land: toGeometry(land), water: water.triangleCount ? toGeometry(water) : null };
+  }, [map, part]);
+  useEffect(() => () => {
+    geometry.land.dispose();
+    geometry.water?.dispose();
+  }, [geometry]);
   return (
-    <group>
-      <mesh geometry={geometry.land} receiveShadow castShadow>
-        <meshLambertMaterial vertexColors />
-      </mesh>
-      <mesh geometry={geometry.water} receiveShadow>
-        <meshStandardMaterial
-          ref={waterMat}
-          vertexColors
-          roughness={0.35}
-          metalness={0}
-          emissive={PALETTE.beek2}
-          emissiveIntensity={0.06}
-        />
-      </mesh>
+    <group dispose={null}>
+      <mesh geometry={geometry.land} material={grass} receiveShadow castShadow />
+      {geometry.water && <mesh geometry={geometry.water} material={river} receiveShadow />}
     </group>
   );
-}
+}, (a, b) => a.part.signature === b.part.signature);
+
+export const Terrain = memo(function Terrain({ map }: { map: StadMap }) {
+  const parts = useMemo(() => terrainParts(map), [map]);
+  useFrame(({ clock }) => {
+    river.emissiveIntensity = .06 + .03 * Math.sin(clock.elapsedTime * 1.3);
+  });
+  return <>{parts.map(part => <Patch key={part.key} map={map} part={part} />)}</>;
+});
 
 /** Platte ring om een hex, net boven de grond. */
 function ringGeometry(inner: number, outer: number): THREE.BufferGeometry {
