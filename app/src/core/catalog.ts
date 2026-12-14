@@ -38,6 +38,7 @@ export type ItemDef = {
 export const ITEM_TYPE_IDS = [
   'sprokkelhut',
   'voedsel',
+  'vistent',
   'huis_trapgevel',
   'bakkerij',
   'molen',
@@ -55,6 +56,7 @@ export const ITEM_TYPE_IDS = [
   'kampvuur',
   'lindenhuisje',
   'houtstapel',
+  'steenstapel',
 ] as const;
 
 export type ItemTypeId = (typeof ITEM_TYPE_IDS)[number];
@@ -92,7 +94,8 @@ function nature(id: ItemTypeId, name: string, scale?: number): ItemDef {
 
 export const ITEMS: Readonly<Record<ItemTypeId, ItemDef>> = {
   sprokkelhut: building('sprokkelhut', 'Sprokkelhut'),
-  voedsel: { ...building('voedsel', 'Voedselkraam'), connectors: [0, 1, 2, 3, 4, 5], walk: 'nee' },
+  vistent: { ...building('vistent', 'Visserstentje'), connectors: [0, 2, 3, 4, 5], walk: 'nee' },
+  voedsel: { ...building('voedsel', 'Voedselopslag'), connectors: [0, 1, 2, 3, 4, 5], walk: 'nee' },
   huis_trapgevel: building('huis_trapgevel', 'De trapgevel'),
   bakkerij: building('bakkerij', 'Het warme brood'),
   molen: building('molen', 'Korenmolen De Zwaluw'),
@@ -160,6 +163,12 @@ export const ITEMS: Readonly<Record<ItemTypeId, ItemDef>> = {
     ],
     ready: 4,
     work: { model: 'lindenhuisje_werk', stages: [2] },
+  },
+  steenstapel: {
+    ...building('steenstapel', 'Steenstapel'),
+    connectors: [0, 1, 2, 3, 4, 5],
+    walk: 'nee',
+    yard: false,
   },
   houtstapel: {
     id: 'houtstapel',

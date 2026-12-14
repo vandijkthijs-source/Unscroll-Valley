@@ -1,3 +1,4 @@
+import { roomFor } from './fishing';
 import { Hex, hexKey, neighbor, neighbors, rotateDir } from './hex';
 import { StadMap, itemAt, isLand, isReady } from './map';
 import { explore } from './meeting';
@@ -19,7 +20,7 @@ export function bakingPlan(map: StadMap, starts: [Hex, Hex], id: string) {
   let best = Infinity;
   let plan: { mill: typeof mill; stall: typeof mill; routes: Hex[][]; toMill: Hex[] } | null = null;
   for (const stall of map.items.values()) {
-    if (stall.type !== 'voedsel' || (stall.food?.graan ?? 0) < 2) continue;
+    if (stall.type !== 'voedsel' || !roomFor(stall.food, 'brood') || (stall.food?.graan ?? 0) < 2) continue;
     for (const edge of neighbors(stall.anchor)) {
       const key = hexKey(edge);
       const back = fromMill.get(key);

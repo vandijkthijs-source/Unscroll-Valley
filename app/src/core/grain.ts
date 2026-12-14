@@ -1,3 +1,4 @@
+import { roomFor } from './fishing';
 import { DIRS, Hex, neighbor, rotateDir } from './hex';
 import { Placed, StadMap, cellAt, isReady, itemAt } from './map';
 import { workRoutes } from './workRoute';
@@ -10,7 +11,7 @@ export function grainPlan(map: StadMap, starts: [Hex, Hex], id: string) {
   const edge = routes[0][routes[0].length - 1];
   let delivery: { id: string; route: Hex[] } | undefined;
   for (const stall of map.items.values()) {
-    if (stall.type !== 'voedsel' || !isReady(stall)) continue;
+    if (stall.type !== 'voedsel' || !isReady(stall) || !roomFor(stall.food, 'graan')) continue;
     const route = workRoutes(map, [edge], stall.anchor)?.[0];
     if (route && (!delivery || route.length < delivery.route.length)) delivery = { id: stall.id, route };
   }

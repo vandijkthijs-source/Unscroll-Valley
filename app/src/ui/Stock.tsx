@@ -1,15 +1,16 @@
 /**
  * Voorraad in beeld:
  *   StockBadges   boven een aangetikt vuur of houtstapel hoe vol hij is (rood als hij vol zit);
- *   StockSummary  rechtsboven een klein overzicht: hout (met wat er past) en bewoners.
+ *   StockSummary  rechtsboven een klein overzicht: eten en tekorten per bewoner.
  * De regels staan in core/tasks.ts (BALANS.opslag, fill, capacity).
  */
-import { useCallback, useSyncExternalStore } from 'react';
+import { type ReactNode, useCallback, useSyncExternalStore } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
+import { type Needs, needsFood, warmthState } from '../core/needs';
 import { hexToPoint } from '../core/hex';
 import { StadMap } from '../core/map';
-import { fill, storage, villagers } from '../core/tasks';
+import { fill, storage } from '../core/tasks';
 import { CameraController } from '../render/camera';
 import { UI } from './theme';
 import { formatTime } from '../state/energy';
@@ -57,25 +58,47 @@ export function StockBadges({ controller, map, wood, only }: { controller: Camer
   );
 }
 
-export function StockSummary({ map, energy, food, top }: { map: StadMap; energy: number; food?: number; top: number }) {
-  const fish = [...map.items.values()].reduce((sum, item) => sum + (item.food?.vis ?? 0), 0);
+export function StockSummary({ map, energy, needs, top, children }: {
+  children?: ReactNode; map: StadMap; energy: number; needs?: Needs | null; top: number;
+}) {
+  let grain = 0, bread = 0, fish = 0;
+  for (const item of map.items.values()) {
+    grain += item.food?.graan ?? 0;
+    bread += Math.floor(item.food?.brood ?? 0);
+    fish += Math.floor(item.food?.vis ?? 0);
+  }
+  const stock = needs && { ...needs, bread, fish };
+  const empty = !!needs && bread + fish === 0;
+  const hungry = stock?.people.filter(p => needsFood(p, stock)) ?? [];
+  const cold = stock?.people.filter(p => warmthState(p).level !== 'goed') ?? [];
   return (
     <View pointerEvents="none" style={[styles.summary, { top }]}>
       <View style={styles.row}>
-        <Text style={styles.glyph}>⏳</Text>
-        <Text style={styles.value}>{formatTime(energy)}</Text>
+        <Text style={styles.value}>⏳ {formatTime(energy)}</Text>
+        <Text style={styles.value}>👥 {needs?.people.length ?? 2}</Text>
         <View style={styles.sep} />
-        <Text style={styles.glyph}>👥</Text>
-        <Text style={styles.value}>{villagers(map)}</Text>
-        {food !== undefined && <>
-          <View style={styles.sep} />
-          <Text style={styles.value}>🫐 {Math.floor(food)}</Text>
-        </>}
-        {fish > 0 && <>
-          <View style={styles.sep} />
+        {needs && <View style={[styles.food, empty && styles.empty]} accessibilityLabel={empty ? 'Geen eten' : undefined}>
+          <Text style={styles.value}>🌾 {grain}</Text>
+          <Text style={styles.value}>🍞 {bread}</Text>
           <Text style={styles.value}>🐟 {fish}</Text>
-        </>}
+          {empty && <Text style={styles.warning}>!</Text>}
+        </View>}
       </View>
+      {(hungry.length > 0 || cold.length > 0) && (
+        <View style={styles.alerts}>
+          {[
+            { people: hungry, icon: '🍽', label: 'Honger', color: '#892d14', backgroundColor: '#ffe1c1' },
+            { people: cold, icon: '❄', label: 'Koud', color: '#154969', backgroundColor: '#d8f1ff' },
+          ].map(({ people, icon, label, color, backgroundColor }) => {
+            if (!people.length) return null;
+            const names = people.map(p => p.name).join(', ');
+            return <Text key={label} accessibilityLabel={label + ' ' + names} style={[styles.alert, { color, backgroundColor }]}>
+              {icon} {people.length > 2 ? people.length : names}
+            </Text>;
+          })}
+        </View>
+      )}
+      {children}
     </View>
   );
 }
@@ -102,9 +125,10 @@ const styles = StyleSheet.create({
   row: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
+    width: 252,
+    justifyContent: 'space-between',
     paddingVertical: 5,
-    paddingHorizontal: 10,
+    paddingHorizontal: 7,
     borderRadius: 16,
     backgroundColor: 'rgba(251, 245, 233, 0.95)',
     shadowColor: '#3f2e22',
@@ -113,9 +137,11 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 2 },
     elevation: 3,
   },
-  sep: { width: 1, height: 16, backgroundColor: UI.line, marginHorizontal: 6 },
-  icon: { width: 20, height: 20 },
-  glyph: { fontSize: 14 },
-  value: { color: UI.ink, fontSize: 15, fontWeight: '900', fontVariant: ['tabular-nums'] },
-  cap: { color: UI.inkSoft, fontSize: 12, fontWeight: '700' },
+  sep: { width: 1, height: 16, backgroundColor: UI.line },
+  food: { flexDirection: 'row', width: 126, alignItems: 'center', justifyContent: 'space-between', padding: 3, borderRadius: 9 },
+  empty: { backgroundColor: '#ffd7be' },
+  warning: { color: UI.danger, fontWeight: '900' },
+  value: { color: UI.ink, fontSize: 12, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  alerts: { flexDirection: 'row', gap: 6 },
+  alert: { paddingHorizontal: 9, paddingVertical: 3, fontSize: 12, fontWeight: '700', borderRadius: 12, overflow: 'hidden' },
 });

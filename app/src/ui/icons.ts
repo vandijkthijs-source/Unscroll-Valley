@@ -3,6 +3,7 @@ import { ItemTypeId } from '../core/catalog';
 
 export const ITEM_ICONS: Record<ItemTypeId, number> = {
   sprokkelhut: require('../../assets/icons/sprokkelhut.png'),
+  vistent: require('../../assets/icons/vistent.png'),
   voedsel: require('../../assets/icons/voedsel.png'),
   huis_trapgevel: require('../../assets/icons/huis_trapgevel.png'),
   bakkerij: require('../../assets/icons/bakkerij.png'),
@@ -20,6 +21,7 @@ export const ITEM_ICONS: Record<ItemTypeId, number> = {
   graanakker: require('../../assets/icons/graanakker.png'),
   kampvuur: require('../../assets/icons/kampvuur.png'),
   lindenhuisje: require('../../assets/icons/lindenhuisje.png'),
+  steenstapel: require('../../assets/icons/steenstapel.png'),
   houtstapel: require('../../assets/icons/houtstapel.png'),
 };
 

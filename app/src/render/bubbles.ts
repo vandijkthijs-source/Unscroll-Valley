@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 
-type Mood = 'blij' | 'lief' | 'verbaasd' | 'boos' | 'muziek';
+type Mood = 'verdrietig' | 'koud' | 'blij' | 'lief' | 'verbaasd' | 'boos' | 'muziek';
 const exchange: Mood[] = ['blij', 'lief', 'lief', 'blij', 'muziek', 'verbaasd', 'boos', 'verbaasd', 'lief', 'muziek'];
 const ink = 0x51332d;
 const paper = 0xfff9e9;
@@ -29,6 +29,13 @@ function pixel(mood: Mood, x: number, y: number) {
         line(15, -7, 15, 19, 3) || line(-10, 13, 15, 18, 4)) return 0x247578;
   } else if (dot(0, 0, 24)) {
     if (dot(0, 0, 22)) {
+      if (mood === 'verdrietig' || mood === 'koud') {
+        if (line(-15, 8, -6, 12, 1.65) || line(6, 12, 15, 8, 1.65) ||
+            dot(-10, 4, 2.8) || dot(10, 4, 2.8) ||
+            (a <= 8 && Math.abs(y + 8 + x * x * .065) < 1.9)) return ink;
+        if (dot(13, -5, 3.8) || line(11, 0, 13, -5, 1.9)) return 0x1979ce;
+        return mood === 'koud' ? 0x9de5ff : 0xffcb43;
+      }
       if (dot(-9, 5, 3.1) || dot(9, 5, 3.1)) return ink;
       if (mood === 'boos') {
         if (line(-15, 14, -4, 8, 2.4) || line(4, 8, 15, 14, 2.4) ||
@@ -66,12 +73,12 @@ export function speechBubble(model: THREE.Object3D) {
   sprite.center.set(0.5, 0);
   sprite.visible = false;
   model.add(sprite);
-  return (time: number, second: boolean, zoom: number, seated: boolean, offset = 0) => {
+  return (time: number, second: boolean, zoom: number, seated: boolean, offset = 0, mood?: Mood) => {
     const turn = Math.floor(time / 3.2);
     const t = time - turn * 3.2;
-    sprite.visible = time >= 0 && (turn % 2 === 1) === second && t > 0.16 && t < 2.72;
+    sprite.visible = time >= 0 && ((mood && mood !== 'lief') || (turn % 2 === 1) === second) && t > 0.16 && t < 2.72;
     if (!sprite.visible) return;
-    sprite.material = material(exchange[(turn + offset) % exchange.length]);
+    sprite.material = material(mood ?? exchange[(turn + offset) % exchange.length]);
     const pop = THREE.MathUtils.smoothstep(t, 0.16, 0.42) * (1 - THREE.MathUtils.smoothstep(t, 2.45, 2.72));
     const width = THREE.MathUtils.clamp(zoom * 0.235, 21, 36) * pop / zoom;
     sprite.scale.set(width, width * 80 / 96, 1);

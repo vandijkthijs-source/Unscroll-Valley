@@ -1,5 +1,6 @@
 import { hex, hexKey } from '../../core/hex';
-import { WATER, cellAt, placePath } from '../../core/map';
+import { WATER, cellAt, placePath, setTerrain } from '../../core/map';
+import { tileChanges } from '../../ui/TileBar';
 import { grassField } from '../../core/starter';
 import { removeCost, tileCost } from '../energy';
 import { SandboxState, initialState, reducer, Action } from '../sandbox';
@@ -67,5 +68,16 @@ describe('lege tegel aantikken', () => {
     expect(removeCost('veldbloemen')).toBe(10);
     expect(tileCost('pad')).toBe(10);
     expect(tileCost('water')).toBe(30);
+  });
+
+  it('in het spel kan water niet gedempt worden en heeft het geen tegelknoppen', () => {
+    const wet = setTerrain(grassField(2), hex(1, 0), WATER);
+    if (!wet.ok) throw new Error(wet.reason);
+    expect(tileChanges(wet.map, hex(1, 0), true)).toEqual([]);
+    let s = run(initialState(wet.map, true), { type: 'apply', at: hex(1, 0) });
+    s = run(s, { type: 'queueTile', change: 'gras' });
+    expect(s.map.jobs).toBeUndefined();
+    expect(cellAt(s.map, hex(1, 0))?.terrain).toEqual(WATER);
+    expect(s.message).not.toBeNull();
   });
 });

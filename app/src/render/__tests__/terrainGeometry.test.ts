@@ -248,7 +248,7 @@ describe('geometrie van bijzondere plekken', () => {
     expect([...mine].sort()).toEqual([...theirs].sort());
   });
 
-  describe.each(['kampvuur', 'houtstapel'] as const)('%s', type => {
+  describe.each(['kampvuur', 'houtstapel', 'steenstapel'] as const)('%s', type => {
     it.each([0, 1, 2, 3, 4, 5])('stand %i: aarde op gras met naadloze padaansluitingen', (rot) => {
       let map = field(3);
       const open = (type === 'kampvuur' ? [0, 2, 3, 5] : [0, 1, 2, 3, 4, 5]).map((d) => ((d + rot) % 6) as Dir);

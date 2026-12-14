@@ -1,3 +1,9 @@
+import { startAssembly, startBuildPreview } from './src/render/buildPreview';
+import { Discoveries, type Discovery } from './src/ui/BuildDock';
+import { buildPrerequisite, opensPlans, planName } from './src/core/rest';
+import { useVillage } from './src/state/useVillage';
+import { familyHome, autumn } from './src/core/village';
+import { VillageScene } from './src/render/VillageScene';
 import { StatusBar } from 'expo-status-bar';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
 import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
@@ -22,21 +28,26 @@ import { Toast } from './src/ui/Toast';
 import { RestPanel } from './src/ui/RestPanel';
 import { Workbench } from './src/ui/Workbench';
 import { StockSummary } from './src/ui/Stock';
-import { ENERGIE, formatTime, removeCost, tileCost, toolCost, upgradeCost } from './src/state/energy';
-import { nextSite, upgradable } from './src/state/building';
+import { ENERGIE, formatTime, removeCost, tileCost, toolCost } from './src/state/energy';
+import { nextSite, nextUpgrade } from './src/state/building';
 import { arrivedAt, crewState } from './src/render/work';
 
 /** Hoe snel de bewoners een bouwfase afmaken. */
 const BUILD_STEP_MS = 1800;
+/** Dorpsverhalen (core/village.ts: avondeten, bloemen, grote vis, brood, herfst, feest, baby). Voorlopig uit. */
+const VILLAGE_EVENTS = false;
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { SelectionBar } from './src/ui/SelectionBar';
 import { PersonCard } from './src/ui/PersonCard';
 import { ModeBar, TileBar, actionCost } from './src/ui/TileBar';
 import { Confirm } from './src/ui/Confirm';
-import { nextJob } from './src/core/jobs';
+import { doomed, nextJob } from './src/core/jobs';
 import { asleep, minuteOfDay, parseClock, setClockOverride } from './src/core/day';
 import { BALANS } from './src/core/tasks';
-import { BEHOEFTEN, fishStock, fishingStalls } from './src/core/needs';
+import type { Outing } from './src/core/agenda';
+import { useAgenda } from './src/state/useAgenda';
+import { Agenda } from './src/ui/Agenda';
+import { BEHOEFTEN } from './src/core/needs';
 import { personAt, selectPerson, selectedPerson, subscribePerson } from './src/render/people';
 import { TouchLayer } from './src/ui/TouchLayer';
 import { UI } from './src/ui/theme';
@@ -44,7 +55,10 @@ import { UI } from './src/ui/theme';
 const PANEL_HEIGHT = 196;
 const campWeb = Platform.OS === 'web' && typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('boskamp') === '1';
 const showFps = Platform.OS === 'web' && typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('fps') === '1';
-const saveKey = campWeb ? 'stadje:boskamp:v3' : AUTOSAVE_KEY;
+// De testkaart heeft een eigen saldo en eigen vrijgespeelde bouwplannen.
+const testParam = campWeb ? new URLSearchParams(window.location.search).get('test') : null;
+const testCamp = campWeb && (testParam === '1' || (__DEV__ && testParam !== '0'));
+const saveKey = testCamp ? 'stadje:boskamp:test:v1' : campWeb ? 'stadje:boskamp:v3' : AUTOSAVE_KEY;
 /** Testen: /?boskamp=1&nieuw=1 begint altijd vers bij het kampvuur, zonder opslag of rustvoortgang. */
 const freshStart = campWeb && new URLSearchParams(window.location.search).get('nieuw') === '1';
 // testen: &klok=23:30 zet de dorpsklok vast (licht, slapen)
@@ -59,10 +73,22 @@ function Sandbox({ initialMap, note }: { initialMap: StadMap; note: string | nul
     setCeiling(limit);
   }, []);
   const [state, dispatch] = useReducer(reducer, initialMap, (map) => {
-    const s = initialState(map);
+    const s = { ...initialState(map, !campWeb), bounded: campWeb };
     return note ? reducer(s, { type: 'message', text: note, kind: 'info' }) : s;
   });
+  useEffect(() => {
+    if (!state.construction) return;
+    if (campWeb) startAssembly(state.construction);
+    else startBuildPreview(state.construction);
+  }, [state.construction, campWeb]);
   const [hover, setHover] = useState<Hex | null>(null);
+  const [discovery, setDiscovery] = useState<Discovery>();
+  const [dockHeight, setDockHeight] = useState(212);
+  useEffect(() => {
+    if (!discovery) return;
+    const id = setTimeout(() => setDiscovery(undefined), 2600);
+    return () => clearTimeout(id);
+  }, [discovery]);
   const [building, setBuilding] = useState(!campWeb);
   const [menu, setMenu] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
@@ -71,14 +97,9 @@ function Sandbox({ initialMap, note }: { initialMap: StadMap; note: string | nul
   const fitted = useRef(false);
 
   const [command, setCommand] = useState<Orders['command']>(null);
-  // zelf vissen tijdens het focussen: lukt de tocht niet, dan stoppen we stil tot de volgende ronde
-  const autoFishing = useRef(false);
-  const autoFailed = useRef(false);
   const finishOrder = useCallback((error?: string) => {
     setCommand(null);
-    if (error && autoFishing.current) autoFailed.current = true;
-    else if (error) dispatch({ type: 'message', text: error });
-    autoFishing.current = false;
+    if (error && !campWeb) dispatch({ type: 'message', text: error });
   }, []);
 
   // automatisch bewaren, kort na de laatste wijziging
@@ -149,6 +170,7 @@ function Sandbox({ initialMap, note }: { initialMap: StadMap; note: string | nul
   const onProgressMap = useCallback((map: StadMap) => dispatch({ type: 'progressMap', map }), []);
   const rest = useRest({
     enabled: campWeb,
+    testCamp,
     map: state.map,
     storageKey: `${saveKey}:rust`,
     onMap: onProgressMap,
@@ -170,13 +192,13 @@ function Sandbox({ initialMap, note }: { initialMap: StadMap; note: string | nul
     (action: Action, cost: number) => {
       const before = live.current;
       const after = reducer(before, action);
-      if (after.map !== before.map && cost > 0) {
+      if (after.map !== before.map) {
         if (cost > energyLeft.current) {
           dispatch({ type: 'message', text: `Te weinig focustijd: ⏳ ${formatTime(cost)} nodig. Focus om meer te sparen.` });
           return;
         }
         energyLeft.current -= cost;
-        spend(cost);
+        if (cost) spend(cost);
         const c = costs.current;
         c.redo = [];
         if (c.inStroke) c.stroke += cost;
@@ -192,12 +214,21 @@ function Sandbox({ initialMap, note }: { initialMap: StadMap; note: string | nul
     // pad aanleggen: elke nieuwe tegel in de lijn kost een pad
     if (tool.kind === 'padleg') {
       const plan = pathPlan(map, tool.from, at);
-      return paid({ type: 'apply', at }, 'tiles' in plan ? plan.tiles.length * ENERGIE.pad : 0);
+      return paid({ type: 'apply', at }, 'newTiles' in plan ? plan.newTiles * ENERGIE.pad : 0);
+    }
+    const missing = tool.kind === 'item' && buildPrerequisite(tool.type, map);
+    if (missing) {
+      dispatch({ type: 'message', text: `Bouw eerst een ${planName(missing).toLowerCase()}.` });
+      return;
     }
     const before = map;
     paid({ type: 'apply', at }, toolCost(tool));
     // één keer neerzetten, dan rondkijken met het nieuwe gebouw geselecteerd: niet per ongeluk nog een
-    if (tool.kind === 'item' && live.current.map !== before) dispatch({ type: 'endPlacing' });
+    if (tool.kind === 'item' && live.current.map !== before) {
+      dispatch({ type: 'endPlacing' });
+      const opened = opensPlans(tool.type, before);
+      if (opened.length) setDiscovery({ at, types: opened });
+    }
   }, [paid]);
   // bewoners aantikken (alleen bij rondkijken): kaartje met honger en warmte
   const person = useSyncExternalStore(subscribePerson, selectedPerson);
@@ -296,10 +327,13 @@ function Sandbox({ initialMap, note }: { initialMap: StadMap; note: string | nul
   const jobQ = job?.at.q;
   const jobR = job?.at.r;
   const fellRot = jobItem?.rotation ?? 0;
-  const fell = useMemo<TreeSite | undefined>(
-    () => (fellType && jobQ !== undefined && jobR !== undefined ? { type: fellType, anchor: { q: jobQ, r: jobR }, rotation: fellRot } : undefined),
-    [fellType, jobQ, jobR, fellRot],
-  );
+  // één tekstsleutel, zodat de houtkap-animatie alleen bij een andere boom opnieuw begint
+  const fellKey = fellType && jobQ !== undefined && jobR !== undefined ? `${fellType}|${jobQ}|${jobR}|${fellRot}` : '';
+  const fell = useMemo<TreeSite | undefined>(() => {
+    if (!fellKey) return undefined;
+    const [type, q, r, rotation] = fellKey.split('|');
+    return { type: type as TreeSite['type'], anchor: { q: Number(q), r: Number(r) }, rotation: Number(rotation) };
+  }, [fellKey]);
   const tearDown = jobItem && !fellType && def(jobItem).work && def(jobItem).stages ? jobItem.id : undefined;
   const jobKey = job && !fellType ? `klus:${job.kind}:${jobQ},${jobR}` : undefined;
   const jobWork = useMemo(
@@ -316,25 +350,13 @@ function Sandbox({ initialMap, note }: { initialMap: StadMap; note: string | nul
     }, BUILD_STEP_MS);
     return () => clearInterval(timer);
   }, [jobKey, jobQ, jobR, tearDown]);
-  // Vissen om eten te vullen: tijdens het focussen steeds (de vangst rekent core/needs.ts), daarbuiten
-  // alleen als de kraam niet vol is, en dan met tussendoor een tijd kletsen bij het vuur.
-  const stalls = campWeb ? fishingStalls(rest.displayMap) : [];
-  const fishRoom = stalls.length * BEHOEFTEN.maxVisPerKraam - fishStock(rest.displayMap);
-  const autoStall = campWeb && !sleeping && (resting || (fishRoom > 0 && !site && !job)) ? stalls[0]?.id : undefined;
-  useEffect(() => {
-    if (!resting) autoFailed.current = false;
-  }, [resting]);
-  useEffect(() => {
-    if (!autoStall || command || autoFailed.current) return;
-    const t = setTimeout(() => {
-      autoFishing.current = true;
-      setCommand({
-        order: 'Vissen', id: autoStall,
-        deliver: resting ? () => undefined : () => dispatch({ type: 'catchFish', id: autoStall, quiet: true, cap: BEHOEFTEN.maxVisPerKraam }),
-      });
-    }, resting ? 3000 : 25000);
-    return () => clearTimeout(t);
-  }, [autoStall, command, resting]);
+  const [askBaby, setAskBaby] = useState(false);
+  const life = rest.progress?.village;
+  const { sites, story, play } = useVillage(state.map, campWeb && VILLAGE_EVENTS ? rest.progress : null, clock,
+    !!(command || site || job || building || menu || askBaby), rest.recordStory, dispatch);
+  const flowerWork = story === 'flowers' && sites.home ? { key: 'bloemen:' + sites.home.id, site: sites.home.anchor } : null;
+  const chosen = state.selected ? state.map.items.get(state.selected) : undefined;
+  const canBaby = !!chosen && familyHome(chosen) && !doomed(state.map, chosen.id) && !life?.baby;
   const [demo, setDemo] = useState<{ tree: TreeSite; planting: boolean; map: StadMap } | null>(null);
   const [seenCut, setSeenCut] = useState<Cut>();
   const recap = rest.progress?.result?.cuts?.[0];
@@ -342,13 +364,40 @@ function Sandbox({ initialMap, note }: { initialMap: StadMap; note: string | nul
   const planted = !resting && !recap ? state.planting : undefined;
   const felling = !manual && !planted ? fell : undefined;
   const tree = manual?.tree ?? planted ?? felling ?? (recap !== seenCut ? recap : undefined);
-  const [restHeight, setRestHeight] = useState(260);
+  const busy = !!(sleeping || command || tree || job || site || story || askBaby || rest.work);
+  const { campBreak } = rest;
+  const fishFull = command?.order === 'Vissen' &&
+    (rest.stockMap.items.get(command.id)?.food?.vis ?? 0) >= BEHOEFTEN.maxVisPerKraam;
+  useEffect(() => {
+    if (fishFull) finishOrder();
+  }, [fishFull, finishOrder]);
+  useEffect(() => {
+    if (!campWeb || resting || busy) return;
+    const timer = setInterval(() => {
+      const changes = campBreak();
+      if (changes?.length) dispatch({ type: 'meal', changes });
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [busy, resting, campBreak]);
+  const startOuting = useCallback(({ order, id, solo }: Outing) => {
+    if (order === 'Bakken') {
+      setCommand({ order, id, deliver: stall => dispatch({ type: 'deliverBread', id, stall, quiet: true }) });
+    } else if (order === 'Graan') {
+      setCommand({ order, id, grow: stage => dispatch({ type: 'growGrain', id, stage }),
+        deliver: stall => dispatch({ type: 'deliverGrain', id, stall, quiet: true }) });
+    } else {
+      setCommand({ order, id, solo, deliver: resting ? () => undefined :
+        () => dispatch({ type: 'catchFish', id, quiet: true, amount: solo ? 1 : 2 }) });
+    }
+  }, [resting]);
+  const agenda = useAgenda(rest.stockMap, campWeb && !!rest.progress, !busy, resting, startOuting);
+  const [restHeight, setRestHeight] = useState(60);
   const showRest = campWeb && !building && !!rest.progress;
 
   const bottom = (building ? PANEL_HEIGHT : showRest ? restHeight : 22) + insets.bottom;
   // het rustpaneel zweeft over de kaart: de kaart loopt eronder door
   const [restOverlap, setRestOverlap] = useState(0);
-  const stageBottom = (building ? PANEL_HEIGHT : showRest ? Math.max(22, restHeight - restOverlap) : 22) + insets.bottom;
+  const stageBottom = (building ? (campWeb ? 22 : PANEL_HEIGHT) : showRest ? Math.max(22, restHeight - restOverlap) : 22) + insets.bottom;
 
   return (
     <View style={styles.root}>
@@ -357,9 +406,11 @@ function Sandbox({ initialMap, note }: { initialMap: StadMap; note: string | nul
         style={[styles.stage, { bottom: stageBottom - 22 }]}
         onLayout={(e) => onLayout(e.nativeEvent.layout.width, e.nativeEvent.layout.height)}
       >
-        <Canvas shadows flat dpr={[Math.min(1, ceiling), ceiling]} gl={{ antialias: true }} style={StyleSheet.absoluteFill}>
+        <Canvas shadows flat dpr={[Math.min(1, ceiling), ceiling]} gl={{ antialias: true, localClippingEnabled: true }} style={StyleSheet.absoluteFill}>
           {Platform.OS === 'web' && <WebFrameMeter onSample={onSample} />}
+          {campWeb && (VILLAGE_EVENTS || !!life?.baby) && <VillageScene sites={sites} life={VILLAGE_EVENTS ? life : { baby: life?.baby }} story={story} />}
           <Scene
+            autumn={campWeb && VILLAGE_EVENTS && autumn(new Date())}
             forest={{ tree, planting: manual?.planting ?? !!planted, mist: false, speed: manual || planted || felling ? 1 : 2, done: () => {
               if (manual) setDemo(null);
               else if (planted) dispatch({ type: 'plantingDone' });
@@ -367,10 +418,13 @@ function Sandbox({ initialMap, note }: { initialMap: StadMap; note: string | nul
               else setSeenCut(recap);
             } }}
             // tijdens het focussen alleen het vanzelf vissen; andere opdrachten wachten
-            command={tree || (resting && command?.order !== 'Vissen') ? null : command}
+            command={tree || sleeping || (resting && command?.order !== 'Vissen') ? null : command}
             finishOrder={finishOrder}
             map={campWeb ? rest.displayMap : state.map}
-            work={campWeb ? (sleeping ? sleepWork : buildWork ?? jobWork ?? rest.work) : null}
+            stockMap={rest.stockMap}
+            needs={rest.needs}
+            moment={agenda.chatting ? agenda.moment : undefined}
+            work={campWeb ? (sleeping ? sleepWork : buildWork ?? jobWork ?? flowerWork ?? rest.work) : null}
             dayNight={campWeb}
             sleepAt={sleepAt}
             controller={controller}
@@ -393,11 +447,12 @@ function Sandbox({ initialMap, note }: { initialMap: StadMap; note: string | nul
           onRotatePreview={onRotatePreview}
           onTapPoint={campWeb ? onTapPoint : undefined}
         />
+        {discovery && <Discoveries event={discovery} camera={controller} />}
         <TileBar
           controller={controller}
           map={state.map}
           tile={state.tool.kind === 'kijk' ? state.tile : null}
-          safeBottom={showRest ? restOverlap + 8 : 0}
+          safeBottom={building && campWeb ? dockHeight + 6 : showRest ? restOverlap + 8 : 0}
           priced={campWeb}
           onChange={(action) => {
             if (action === 'nieuwpad' || action === 'verder') paid({ type: 'startPath' }, actionCost(action));
@@ -420,9 +475,9 @@ function Sandbox({ initialMap, note }: { initialMap: StadMap; note: string | nul
             order: 'Vissen', id, deliver: () => dispatch({ type: 'catchFish', id }),
           })}
           fishing={command?.order === 'Vissen' && command.id === state.selected}
-          onTree={resting || tree ? undefined : (site, planting) => setDemo({ tree: site, planting, map: state.map })}
+          onTree={resting || tree || command || job || site || sleeping ? undefined : (site, planting) => setDemo({ tree: site, planting, map: state.map })}
           controller={controller}
-          map={state.map}
+          map={rest.stockMap}
           selected={state.selected}
           onRotate={(steps) => dispatch({ type: 'rotateSelected', steps })}
           onStage={(steps) => dispatch({ type: 'stageSelected', steps })}
@@ -437,12 +492,18 @@ function Sandbox({ initialMap, note }: { initialMap: StadMap; note: string | nul
           removeCost={campWeb && state.selected && state.map.items.get(state.selected)
             ? removeCost(state.map.items.get(state.selected)!.type) : undefined}
           stageControls={!campWeb}
-          safeBottom={showRest ? restOverlap + 8 : 0}
+          safeBottom={building && campWeb ? dockHeight + 6 : showRest ? restOverlap + 8 : 0}
+          villageAction={!campWeb || !rest.progress || resting ? undefined :
+            canBaby ? { label: '👶', press: () => setAskBaby(true) } :
+            undefined}
           upgrade={(() => {
             const item = campWeb && state.selected ? state.map.items.get(state.selected) : undefined;
-            if (!item || !upgradable(item) || resting) return undefined;
-            const cost = upgradeCost(item.type);
-            return { cost, onPress: () => paid({ type: 'stageSelected', steps: 1 }, cost) };
+            if (!item || resting || doomed(state.map, item.id)) return undefined;
+            const next = nextUpgrade(item);
+            if (!next) return undefined;
+            return { name: next.name, cost: next.cost, available: rest.energy,
+              benefit: item.type === 'brug' ? 'Lantaarns' : item.type === 'sprokkelhut' && !life?.baby ? '+1 bed · Baby mogelijk' : '+1 bed',
+              onPress: () => paid({ type: 'upgrade', id: item.id, target: next.type }, next.cost) };
           })()}
         />
       </View>
@@ -451,6 +512,7 @@ function Sandbox({ initialMap, note }: { initialMap: StadMap; note: string | nul
         <Text style={{ color: UI.paper, fontWeight: '700' }}>{fps} fps</Text>
       </View>}
       <TopBar
+        compact={campWeb}
         topInset={insets.top}
         canUndo={state.past.length > 0}
         canRedo={state.future.length > 0}
@@ -480,9 +542,15 @@ function Sandbox({ initialMap, note }: { initialMap: StadMap; note: string | nul
           ))}
         </View>
       )}
-      {campWeb && rest.progress && <StockSummary map={rest.displayMap} energy={rest.energy} food={rest.needs?.food} top={insets.top + 62} />}
+      {campWeb && rest.progress && (
+        <StockSummary map={rest.stockMap} energy={rest.energy} needs={rest.needs} top={insets.top + 8}>
+          {!building && person === null && !state.selected && !state.tile && state.tool.kind === 'kijk' &&
+            <Agenda plan={agenda} sleeping={sleeping} site={site} job={job} jobs={state.map.jobs}
+              command={command} tree={!!tree} planting={!!(manual?.planting ?? planted)} work={!!rest.work} />}
+        </StockSummary>
+      )}
       {campWeb && person !== null && rest.needs && (
-        <PersonCard id={person} needs={rest.needs} map={rest.displayMap} top={insets.top + 62} onClose={() => selectPerson(null)} />
+        <PersonCard life={life} camera={controller} id={person} needs={rest.needs} map={rest.displayMap} top={insets.top + 62} onClose={() => selectPerson(null)} />
       )}
       <Toast message={state.message} onDismiss={dismiss} top={insets.top + 66} />
       <ModeBar tool={state.tool} bottom={bottom + 12} onDone={() => setTool({ kind: 'kijk' })} />
@@ -527,11 +595,15 @@ function Sandbox({ initialMap, note }: { initialMap: StadMap; note: string | nul
         />
       )}
       {building && <ToolPanel
+        discovery={discovery}
+        onHeight={setDockHeight}
+        map={state.map}
         tool={state.tool}
         placeRotation={state.placeRotation}
         onTool={setTool}
         onRotate={() => dispatch({ type: 'rotatePlacement' })}
         bottomInset={insets.bottom}
+        totalMinutes={rest.progress?.totalMinutes}
         energy={campWeb ? rest.energy : undefined}
         costOf={campWeb ? toolCost : undefined}
         tools={!campWeb}
@@ -550,6 +622,10 @@ function Sandbox({ initialMap, note }: { initialMap: StadMap; note: string | nul
         }}
         onMessage={(text, kind) => dispatch({ type: 'message', text, kind })}
       />
+      {askBaby && canBaby && !resting && <Confirm title="Een baby voor Teun en Lotte?"
+        text="In het huisje is plek voor een wiegje. Wil je baby Pip verwelkomen?"
+        confirm="Welkom, Pip!" onCancel={() => setAskBaby(false)}
+        onConfirm={() => { setAskBaby(false); play('baby'); dispatch({ type: 'deselect' }); }} />}
     </View>
   );
 }
@@ -598,7 +674,7 @@ export default function App() {
   if (uiBench) return <Workbench />;
   return (
     <SafeAreaProvider>
-      <Loader />
+      <Loader key={saveKey} />
     </SafeAreaProvider>
   );
 }

@@ -3,13 +3,14 @@
  * en afrekenen, en tijdens het rusten tonen wat er op de kaart gebeurt.
  * De regels zelf staan in core/rest.ts en core/tasks.ts.
  */
+import { celebrate, type Story } from '../core/village';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { Hex, hex, hexKey } from '../core/hex';
 import { StadMap } from '../core/map';
-import { Needs, fireMinutes, fishStock, passMinutes } from '../core/needs';
-import { Progress, deserializeProgress, fireStage, liveWork, needsOf, roundFraction, serializeProgress, settle, startRound, stopRound } from '../core/rest';
+import { applyFood, fireMinutes, needsOf, passMinutes } from '../core/needs';
+import { Progress, loadCampProgress, fireStage, liveWork, roundFraction, serializeProgress, settle, startRound, stopRound } from '../core/rest';
 import { Blueprint, PlanTool, addBlueprint, blueprintAt, blueprintFor, moveForward, removeBlueprint, validSpots } from '../core/tasks';
 import { setStageOverrides } from '../render/buildPreview';
 import { WorkTarget, setWorkManaged } from '../render/work';
@@ -33,6 +34,7 @@ export type Pending = { readonly bp: Blueprint; readonly reason: string | null }
 type Options = {
   /** Uit (bouwlab): geen voortgang, de kaart toont gewoon de opgeslagen fases. */
   enabled: boolean;
+  testCamp?: boolean;
   map: StadMap;
   storageKey: string;
   /** Kaart na afronden of vroeg stoppen; geen stap in ongedaan maken. */
@@ -49,7 +51,7 @@ function signature(map: StadMap): string {
   return s;
 }
 
-export function useRest({ enabled, map, storageKey, onMap, onPlanning }: Options) {
+export function useRest({ enabled, testCamp = false, map, storageKey, onMap, onPlanning }: Options) {
   const [progress, setProgress] = useState<Progress | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const [planning, setPlanningState] = useState<PlanTool | null>(null);
@@ -82,7 +84,7 @@ export function useRest({ enabled, map, storageKey, onMap, onPlanning }: Options
       .then((text) => {
         if (!live) return;
         // geen wachtrij meer: alleen rusten voor energie; oude schaduwen vervallen
-        const saved = { ...deserializeProgress(text), blueprints: [] };
+        const saved = { ...loadCampProgress(text, testCamp), blueprints: [] };
         const r = settle(saved, mapRef.current, Date.now());
         if (r.settled) onMap(r.map);
         setProgress(r.progress);
@@ -92,7 +94,7 @@ export function useRest({ enabled, map, storageKey, onMap, onPlanning }: Options
     };
     // eenmalig per kaartsleutel
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [storageKey, enabled]);
+  }, [storageKey, enabled, testCamp]);
 
   // bewaren bij elke wijziging
   useEffect(() => {
@@ -145,25 +147,46 @@ export function useRest({ enabled, map, storageKey, onMap, onPlanning }: Options
     return () => setWorkManaged(false);
   }, [enabled]);
 
+  const elapsed = round ? round.minutes * roundFraction(round, now) : 0;
+  const simulation = progress ? passMinutes(needsOf(progress), map, elapsed) : null;
+  const needs = simulation?.needs ?? null;
+  const litAt = simulation?.litAt ?? 0;
+  // Alleen hele producten tekenen. Een maaltijd verandert geen lopende wandelroute.
+  const stockKey = JSON.stringify(simulation?.changes ?? []);
+  const stockMap = useMemo(() => applyFood(displayMap, JSON.parse(stockKey)), [displayMap, stockKey]);
+
+  const campBreak = useCallback(() => {
+    const p = progressRef.current, current = mapRef.current;
+    if (!p || p.round || !fireMinutes(current)) return;
+    const before = needsOf(p);
+    const result = passMinutes(before, current, 1, true);
+    if (!result.needs.people.some((person, i) => person.fullness !== before.people[i].fullness ||
+        person.warmth !== before.people[i].warmth)) return;
+    const next = { ...p, needs: { people: result.needs.people } };
+    progressRef.current = next;
+    setProgress(next);
+    return result.changes;
+  }, []);
+
   // vuur en houtstapel volgen de ronde
   const wood = Math.floor(live?.wood ?? progress?.wood ?? 0);
   useEffect(() => {
     if (!progress) return;
     const stages = new Map<string, number>();
     for (const item of displayMap.items.values()) {
-      if (item.type === 'kampvuur') stages.set(item.id, fireStage(progress.round, now, fireMinutes(displayMap)));
+      if (item.type === 'kampvuur') stages.set(item.id, fireStage(progress.round, now, fireMinutes(displayMap), litAt));
 
     }
     setStageOverrides(stages);
-  }, [displayMap, progress, now, wood]);
+  }, [displayMap, progress, now, wood, litAt]);
   useEffect(() => () => setStageOverrides(new Map()), []);
 
   const start = useCallback(
     /** `secondsPerMinute`: 60 = echt, 1 = test (1 minuut = 1 s), 1/60 = test (1 uur = 1 s). */
-    (minutes: number, secondsPerMinute = 60, pause?: number) => {
+    (minutes: number, secondsPerMinute = 60) => {
       setPlanning(null);
       setNow(Date.now());
-      setProgress((p) => (p ? startRound(p, Date.now(), minutes, secondsPerMinute, pause) : p));
+      setProgress((p) => (p ? startRound(p, Date.now(), minutes, secondsPerMinute) : p));
     },
     [setPlanning],
   );
@@ -175,6 +198,10 @@ export function useRest({ enabled, map, storageKey, onMap, onPlanning }: Options
     if (r.map !== mapRef.current) onMap(r.map);
     setProgress(r.progress);
   }, [onMap]);
+  const recordStory = useCallback((story: Story, date: Date) => {
+    const currentMap = mapRef.current;
+    setProgress(p => p ? celebrate(p, currentMap, story, date) : p);
+  }, []);
   const dismissResult = useCallback(() => setProgress((p) => (p ? { ...p, result: null } : p)), []);
 
   /**
@@ -263,15 +290,13 @@ export function useRest({ enabled, map, storageKey, onMap, onPlanning }: Options
     [planning, queueForSpots, pending, map, turn],
   );
 
-  // honger en warmte zoals ze nu zijn: tijdens het rusten lopen ze mee met de klok
-  const needs: Needs | null = !progress ? null : progress.round
-    ? passMinutes(needsOf(progress, map), map, progress.round.minutes * roundFraction(progress.round, now)).needs
-    : { ...needsOf(progress, map), fish: fishStock(map) };
-
   return {
+    stockMap,
+    campBreak,
+    recordStory,
     progress,
     now,
-    /** Honger, warmte en bessen van nu (core/needs.ts). */
+    /** Honger, warmte en eten van nu (core/needs.ts). */
     needs,
     /** De kaart om te tekenen: tijdens het rusten met wat er al af is. */
     displayMap,

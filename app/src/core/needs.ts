@@ -2,51 +2,41 @@
  * Behoeften per bewoner: honger en warmte (later ook geluk).
  *
  * De tijd loopt alleen tijdens het rusten: elke rustminuut zakt de verzadiging een beetje,
- * plukken de bewoners bessen van de struiken rond het vuur, en eten ze als ze trek krijgen.
+ * eten de bewoners vis en brood als ze trek krijgen.
  * Het kampvuur brandt een vast aantal minuten per ronde (langer met houtstapels); daarna
- * koelt wie geen huis heeft af. Honger en kou kosten geen focustijd; ze krijgen later een gevolg via geluk.
+ * koelt wie geen huis heeft af tot de bewoners het vuur weer opstoken. Honger en kou kosten geen focustijd; ze krijgen later een gevolg via geluk.
  *
  * Alles hier is puur. Waarden lopen van 0 (op) tot 100 (vol).
  */
-import { ItemTypeId } from './catalog';
-import { Hex, hexDistance, parseHexKey } from './hex';
+import { Hex } from './hex';
 import { Placed, StadMap, isReady } from './map';
-import { emptyFood, storeFood } from './fishing';
-import { BALANS } from './tasks';
+import { FOOD_LIMIT, emptyFood, fishingPlan, storeFood } from './fishing';
+import { housingCapacity } from './tasks';
 
 /** Alle knoppen voor honger en kou in één tabel, zodat ze snel bij te stellen zijn. */
 export const BEHOEFTEN = {
   /** Verzadiging en warmte waarmee een nieuwe bewoner begint. */
   start: { verzadiging: 80, warmte: 80 },
-  /** Bessen in de voorraad bij een nieuw kamp. */
-  startVoorraad: 6,
-  /** Zoveel bessen passen in de voorraad. */
-  maxVoorraad: 30,
   /** Verzadiging eraf per rustminuut. */
   hongerPerMinuut: 0.4,
-  /** Een bewoner eet als de verzadiging hieronder zakt; één portie bessen geeft dit erbij. */
+  /** Een bewoner eet als de verzadiging hieronder zakt. */
   eetOnder: 55,
-  portie: 30,
-  /** Struiken binnen deze afstand van het vuur worden geplukt; elk geeft zoveel porties per minuut. */
-  plukAfstand: 3,
-  bessenPerStruikPerMinuut: 1 / 60,
-  struiken: ['struweel_els', 'struweel_linde'] as readonly ItemTypeId[],
   /** Het vuur brandt zoveel minuten per ronde, plus extra per houtstapel (tot een maximum). */
   vuurMinuten: 30,
   vuurPerStapel: 30,
   maxVuurMinuten: 120,
   /** Warmte erbij per minuut bij een brandend vuur; eraf zonder vuur en zonder huis. */
-  opwarmen: 1,
+  opwarmen: 1.5,
   afkoelen: 0.8,
   /** In een huis zakt niemand onder deze warmte; ze warmen er langzaam naartoe op. */
   huisWarmte: 75,
   huisOpwarmen: 0.3,
-  /** Voedselkraam: de bewoners vissen zelf als de kraam dicht bij het water staat. */
-  visAfstand: 4,
+  /** Vissen bij een steiger met bereikbare voedselopslag. */
   visPerKraamPerMinuut: 1 / 20,
-  maxVisPerKraam: 12,
-  /** Vis vult meer dan bessen; ze eten eerst vis. */
+  maxVisPerKraam: FOOD_LIMIT.vis,
+  /** Waar mogelijk wisselen ze vis en brood af. */
   visPortie: 40,
+  broodPortie: 35,
   /** Grenzen voor de toestand; daaronder werkt een bewoner minder hard. */
   trek: 40,
   nood: 15,
@@ -61,14 +51,15 @@ export type Person = {
   readonly fullness: number;
   /** 100 = warm, 0 = onderkoeld. */
   readonly warmth: number;
+  readonly lastMeal?: 'vis' | 'brood';
+  readonly meals?: number;
 };
 
 export type Needs = {
   readonly people: readonly Person[];
-  /** Porties bessen in de voorraad (mag een breuk zijn: plukken gaat geleidelijk). */
-  readonly food: number;
   /** Vis in de voedselkramen (alleen ter weergave; de vis zelf ligt in de kramen op de kaart). */
   readonly fish?: number;
+  readonly bread?: number;
 };
 
 const NAMES = ['Teun', 'Lotte', 'Bram', 'Fien', 'Joris', 'Sanne', 'Kees', 'Mien', 'Wout', 'Roos', 'Gijs', 'Noor'];
@@ -83,7 +74,7 @@ export function newPerson(id: number): Person {
   return { id, name: nameFor(id), fullness: BEHOEFTEN.start.verzadiging, warmth: BEHOEFTEN.start.warmte };
 }
 
-export const START_NEEDS: Needs = { people: [newPerson(1), newPerson(2)], food: BEHOEFTEN.startVoorraad };
+export const START_NEEDS: Needs = { people: [newPerson(1), newPerson(2)] };
 
 /** Evenveel personen als bewoners: nieuwe erbij met startwaarden, wie er niet meer is valt weg. */
 export function syncPeople(needs: Needs, count: number): Needs {
@@ -93,20 +84,14 @@ export function syncPeople(needs: Needs, count: number): Needs {
   return { ...needs, people };
 }
 
+/** Alleen Teun en Lotte eten zelfstandig. Extra bedden leveren geen eters op. */
+export function needsOf(progress: { needs?: Needs }): Needs {
+  return syncPeople(progress.needs ?? START_NEEDS, START_NEEDS.people.length);
+}
+
 function camp(map: StadMap): Hex | undefined {
   for (const item of map.items.values()) if (item.type === 'kampvuur') return item.anchor;
   return undefined;
-}
-
-/** Struiken die de bewoners vanaf het vuur plukken. */
-export function berryBushes(map: StadMap): number {
-  const fire = camp(map);
-  if (!fire) return 0;
-  let n = 0;
-  for (const item of map.items.values()) {
-    if (BEHOEFTEN.struiken.includes(item.type) && hexDistance(item.anchor, fire) <= BEHOEFTEN.plukAfstand) n++;
-  }
-  return n;
 }
 
 /** Hoe lang het vuur per ronde brandt. Zonder vuur: 0. */
@@ -117,12 +102,19 @@ export function fireMinutes(map: StadMap): number {
   return Math.min(BEHOEFTEN.maxVuurMinuten, BEHOEFTEN.vuurMinuten + piles * BEHOEFTEN.vuurPerStapel);
 }
 
-/** Afgebouwde voedselkramen met water binnen bereik: daar vissen de bewoners vanzelf. */
+const stallRoutes = new WeakMap<StadMap, Placed[]>();
+
+// Alle bereikbare kramen, zodat een volle kist de volgende vrije niet blokkeert.
 export function fishingStalls(map: StadMap): Placed[] {
-  const water: Hex[] = [];
-  for (const [key, cell] of map.cells) if (cell.terrain.kind === 'water') water.push(parseHexKey(key));
-  return [...map.items.values()].filter(item => item.type === 'voedsel' && isReady(item)
-    && water.some(w => hexDistance(w, item.anchor) <= BEHOEFTEN.visAfstand));
+  const cached = stallRoutes.get(map);
+  if (cached) return cached;
+  const fire = camp(map);
+  if (!fire) return [];
+  const items = [...map.items.values()];
+  if (!items.some(i => i.type === 'vistent')) return [];
+  const stalls = items.filter(i => i.type === 'voedsel' && fishingPlan(map, [fire, fire], i.id));
+  stallRoutes.set(map, stalls);
+  return stalls;
 }
 
 /** Vis die nu in alle voedselkramen ligt. */
@@ -140,8 +132,8 @@ export function storeFish(map: StadMap, total: number): StadMap {
   stalls.sort((a, b) => Number(fishing.has(b.id)) - Number(fishing.has(a.id)) || a.id.localeCompare(b.id));
   let left = Math.max(0, Math.floor(total));
   let out = map;
-  stalls.forEach((stall, i) => {
-    const vis = i === stalls.length - 1 ? left : Math.min(left, BEHOEFTEN.maxVisPerKraam);
+  stalls.forEach(stall => {
+    const vis = Math.min(left, BEHOEFTEN.maxVisPerKraam);
     left -= vis;
     if ((stall.food?.vis ?? 0) !== vis) out = storeFood(out, stall.id, { ...(stall.food ?? emptyFood), vis });
   });
@@ -151,7 +143,7 @@ export function storeFish(map: StadMap, total: number): StadMap {
 /** Bedden: zoveel bewoners slapen binnen (afgebouwde huizen). */
 export function beds(map: StadMap): number {
   let n = 0;
-  for (const item of map.items.values()) if (isReady(item)) n += BALANS.bewonersPerHuis[item.type] ?? 0;
+  for (const item of map.items.values()) n += housingCapacity(item);
   return n;
 }
 
@@ -162,6 +154,16 @@ export function hungerState(p: Person): Condition {
   if (p.fullness >= BEHOEFTEN.trek) return { label: 'Trek', level: 'goed' };
   if (p.fullness >= BEHOEFTEN.nood) return { label: 'Hongerig', level: 'trek' };
   return { label: 'Uitgehongerd', level: 'nood' };
+}
+
+export function needsFood(p: Person, needs: Needs) {
+  return p.fullness < BEHOEFTEN.trek || (p.fullness < BEHOEFTEN.eetOnder &&
+      (needs.fish ?? 0) < 1 && (needs.bread ?? 0) < 1);
+}
+
+export function moodFor(p: Person, needs: Needs) {
+  if (p.warmth < BEHOEFTEN.trek) return 'koud';
+  if (needsFood(p, needs)) return 'verdrietig';
 }
 
 export function warmthState(p: Person): Condition {
@@ -186,75 +188,102 @@ export type NeedsResult = {
   readonly needs: Needs;
   /** Werk dat de bewoners echt deden (bewonerminuten, met honger en kou meegerekend). */
   readonly work: number;
-  readonly picked: number;
-  readonly eaten: number;
   /** Vis gevangen en opgegeten; `fish` = wat er daarna in de kramen ligt. */
   readonly caught: number;
   readonly fishEaten: number;
+  readonly breadEaten: number;
+  readonly changes: FoodChange[];
+  readonly litAt: number;
   readonly fish: number;
   /** Minuten dat het vuur brandde. */
   readonly burned: number;
 };
 
+export type FoodChange = { id: string; vis: number; brood: number };
+
+export function applyFood(map: StadMap, changes: readonly FoodChange[]) {
+  let next = map;
+  for (const change of changes) {
+    const stall = next.items.get(change.id);
+    if (stall?.type !== 'voedsel') continue;
+    const food = stall.food ?? emptyFood;
+    next = storeFood(next, stall.id, { ...food,
+      vis: Math.max(0, food.vis + change.vis), brood: Math.max(0, food.brood + change.brood) });
+  }
+  return next;
+}
+
 /**
  * Laat `minutes` rustminuten verlopen. Wie in bed ligt: de eerste bewoners zolang er
  * bedden zijn. Werkt ook met een deel van een minuut (voor wat je tijdens het rusten ziet).
  */
-export function passMinutes(needs: Needs, map: StadMap, minutes: number): NeedsResult {
+export function passMinutes(needs: Needs, map: StadMap, minutes: number, atFire = false): NeedsResult {
   const B = BEHOEFTEN;
-  const bushes = berryBushes(map);
   const burn = fireMinutes(map);
   const sheltered = beds(map);
-  let food = needs.food;
   const people = needs.people.map(p => ({ ...p }));
   let work = 0;
-  let picked = 0;
-  let eaten = 0;
-  const stalls = people.length ? fishingStalls(map).length : 0;
-  const fishCap = Math.max(fishStock(map), stalls * B.maxVisPerKraam);
-  let fish = fishStock(map);
-  let caught = 0;
-  let fishEaten = 0;
+  const shops = [...map.items.values()].filter(i => i.type === 'voedsel').map(item => ({
+    item, vis: item.food?.vis ?? 0, brood: item.food?.brood ?? 0,
+  }));
+  const tents = !atFire && minutes && people.length ? [...map.items.values()].filter(i => i.type === 'vistent').length : 0;
+  const fishing = tents ? fishingStalls(map).map(s => shops.find(i => i.item.id === s.id)!) : [];
+  let caught = 0, fishEaten = 0, breadEaten = 0, burned = 0, litAt = 0;
   for (let t = 0; t < minutes - 1e-9; t++) {
     const step = Math.min(1, minutes - t);
-    const gain = Math.min(B.maxVoorraad - food, bushes * B.bessenPerStruikPerMinuut * step);
-    if (gain > 0) {
-      food += gain;
-      picked += gain;
+    let available = tents;
+    for (const shop of fishing) {
+      if (!available) break;
+      if (shop.vis >= B.maxVisPerKraam) continue;
+      available--;
+      const gain = Math.max(0, Math.min(B.maxVisPerKraam - shop.vis, B.visPerKraamPerMinuut * step));
+      shop.vis += gain;
+      caught += gain;
     }
-    const catchNow = Math.min(fishCap - fish, stalls * B.visPerKraamPerMinuut * step);
-    if (catchNow > 0) {
-      fish += catchNow;
-      caught += catchNow;
-    }
-    const warm = t < burn;
+    // Zodra iemand het koud krijgt wakkeren ze het smeulende vuur weer aan.
+    if (burn && t >= litAt + burn && people.some(p => p.warmth < B.trek)) litAt = t;
+    const warm = t < litAt + burn;
+    if (warm) burned += step;
     people.forEach((p, i) => {
-      work += workRate(p) * step;
-      p.fullness = clamp(p.fullness - B.hongerPerMinuut * step);
-      if (p.fullness < B.eetOnder && fish >= 1) {
-        fish -= 1;
-        fishEaten += 1;
-        p.fullness = clamp(p.fullness + B.visPortie);
-      } else if (p.fullness < B.eetOnder && food >= 1) {
-        food -= 1;
-        eaten += 1;
-        p.fullness = clamp(p.fullness + B.portie);
+      if (!atFire) {
+        work += workRate(p) * step;
+        p.fullness = clamp(p.fullness - B.hongerPerMinuut * step);
       }
-      if (warm) p.warmth = clamp(p.warmth + B.opwarmen * step);
+      if (p.fullness < B.eetOnder) {
+        const fish = shops.find(s => s.vis >= 1 - 1e-9);
+        const bread = shops.find(s => s.brood >= 1);
+        if (fish && (!bread || p.lastMeal !== 'vis')) {
+          fish.vis = Math.max(0, fish.vis - 1);
+          fishEaten++;
+          p.lastMeal = 'vis';
+          p.meals = (p.meals ?? 0) + 1;
+          p.fullness = clamp(p.fullness + B.visPortie);
+        } else if (bread) {
+          bread.brood--;
+          breadEaten++;
+          p.lastMeal = 'brood';
+          p.meals = (p.meals ?? 0) + 1;
+          p.fullness = clamp(p.fullness + B.broodPortie);
+        }
+      }
+      if (warm) p.warmth = clamp(p.warmth + (atFire ? 5 : B.opwarmen) * step);
       else if (i < sheltered) p.warmth = p.warmth < B.huisWarmte ? Math.min(B.huisWarmte, p.warmth + B.huisOpwarmen * step) : p.warmth;
       else p.warmth = clamp(p.warmth - B.afkoelen * step);
     });
   }
-  return { needs: { people, food, fish }, work, picked, eaten, caught, fishEaten, fish, burned: Math.min(burn, minutes) };
+  const changes = shops.map(({ item, vis, brood }) => ({
+    id: item.id, vis: Math.floor(vis + 1e-9) - (item.food?.vis ?? 0), brood: brood - (item.food?.brood ?? 0),
+  })).filter(c => c.vis || c.brood);
+  const fish = shops.reduce((sum, s) => sum + s.vis, 0);
+  const bread = shops.reduce((sum, s) => sum + s.brood, 0);
+  return { needs: { people, fish, bread }, work, caught, fishEaten, breadEaten, fish, burned, litAt, changes };
 }
 
 /** Een tip voor deze bewoner, of null als alles goed gaat. */
 export function adviceFor(p: Person, needs: Needs, map: StadMap): string | null {
   if (p.fullness < BEHOEFTEN.trek) {
-    if (needs.food < 1 && (needs.fish ?? 0) < 1) {
-      return berryBushes(map)
-        ? 'De bessen zijn op. Plant meer struiken bij het vuur of focus korter.'
-        : 'Er zijn geen bessenstruiken bij het vuur. Plant struweel binnen 3 tegels of bouw een voedselkraam aan het water.';
+    if ((needs.fish ?? fishStock(map)) < 1 && (needs.bread ?? 0) < 1) {
+      return 'Zorg voor vis of brood in de voedselopslag.';
     }
     return 'Eet tijdens de volgende focusronde.';
   }
@@ -270,7 +299,7 @@ export function adviceFor(p: Person, needs: Needs, map: StadMap): string | null 
 const isNum = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
 
 export function readNeeds(raw: unknown): Needs | undefined {
-  const r = raw as { people?: unknown; food?: unknown } | null;
+  const r = raw as { people?: unknown } | null;
   if (!r || !Array.isArray(r.people)) return undefined;
   const people: Person[] = [];
   for (const x of r.people as Record<string, unknown>[]) {
@@ -280,7 +309,43 @@ export function readNeeds(raw: unknown): Needs | undefined {
       name: typeof x.name === 'string' && x.name ? x.name : nameFor(Math.floor(x.id)),
       fullness: clamp(x.fullness),
       warmth: clamp(x.warmth),
+      ...(x.lastMeal === 'vis' || x.lastMeal === 'brood' ? { lastMeal: x.lastMeal, meals: isNum(x.meals) ? Math.max(0, Math.floor(x.meals)) : 0 } : {}),
     });
   }
-  return { people, food: isNum(r.food) ? Math.min(BEHOEFTEN.maxVoorraad, Math.max(0, r.food)) : BEHOEFTEN.startVoorraad };
+  return { people };
+}
+
+/** Momentopname voor de bewonerskaart. De bedvolgorde volgt passMinutes. */
+export function profileFor(p: Person, needs: Needs, map: StadMap, life?: import('./village').Village) {
+  const index = needs.people.findIndex(other => other.id === p.id);
+  const home = index >= 0 && index < beds(map);
+  const social = Math.min(100, 25 + 20 * (needs.people.length - 1) + (life?.party ? 5 : 0));
+  const comfort = home ? (life?.flowers ? 95 : 90) : 30;
+  const happiness = Math.round((3 * (p.fullness + p.warmth + social) + comfort) / 10);
+  const line = p.fullness < BEHOEFTEN.eetOnder && (needs.fish ?? fishStock(map)) < 1 && (needs.bread ?? 0) < 1
+    ? (p.id === 1 ? 'Ik heb honger… Is er nog iets te eten?' : 'Mijn buik rommelt… Is er nog eten?')
+    : p.warmth < BEHOEFTEN.trek ? (p.id === 1 ? 'Ik heb het koud… Mag ik dichter bij het vuur?' : 'Ik bibber… Kunnen we het vuur opstoken?') : villageWish(p, map, home);
+  // Ook bij een gedeelde wens spreken latere bewoners een andere dorpsgenoot aan.
+  const friend = needs.people[index - 1];
+  const wish = index >= 2 && friend ? `${friend.name}, ${line[0].toLowerCase()}${line.slice(1)}` : line;
+  return { social, comfort, happiness, wish };
+}
+
+function villageWish(p: Person, map: StadMap, home: boolean): string {
+  const hungry = p.fullness < BEHOEFTEN.trek;
+  const first = p.id % 2 === 1;
+  const shelter = first ? 'Had ik maar een eigen huisje…' : 'Ik droom van een huisje met een warm bed.';
+  if (!hungry && !home && (first || p.warmth < BEHOEFTEN.trek)) return shelter;
+
+  const types = new Set([...map.items.values()].map(item => item.type));
+  if (!types.has('voedsel')) {
+    return first ? 'Een kraampje voor ons eten zou fijn zijn.' : 'Hadden we maar een plek om ons eten te bewaren…';
+  }
+  if (!types.has('vistent')) return first ? 'Ik wil een visserstentje aan het water.' : 'Zullen we een steiger aan de rivier bouwen?';
+  if (!fishingStalls(map).length) return first ? 'Ik zoek een vrij pad naar de steiger.' : 'Hoe komen we bij de vissteiger?';
+  if (!home && !hungry) return shelter;
+  if (!types.has('graanakker')) return first ? 'Ik zou graag zelf graan verbouwen.' : 'Zullen we een akkertje aanleggen?';
+  if (!types.has('molen')) return first ? 'Met een molen kunnen we brood bakken.' : 'Ik wil ons graan tot meel malen.';
+  if (!home) return shelter;
+  return first ? 'Zullen we samen gaan vissen?' : 'Zullen we samen brood bakken?';
 }

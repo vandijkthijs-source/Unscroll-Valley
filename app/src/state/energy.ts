@@ -19,8 +19,10 @@ export const ENERGIE = {
   item: {
     lindenhuisje: 10 * UUR,
     voedsel: 4 * UUR,
+    vistent: 2 * UUR,
     sprokkelhut: 5 * UUR,
     houtstapel: 2 * UUR,
+    steenstapel: 2 * UUR,
     kampvuur: 2 * UUR,
     brug: 6 * UUR,
     huis_trapgevel: 14 * UUR,

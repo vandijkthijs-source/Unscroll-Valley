@@ -30,7 +30,7 @@ function world(item: Placed, point: T.Vector3) {
 const crust = new T.MeshStandardMaterial({ color: 0xcf7028, flatShading: true });
 const cream = new T.MeshStandardMaterial({ color: 0xffdc93, flatShading: true });
 const oval = new T.SphereGeometry(1, 12, 8);
-function loaf() {
+export function loaf() {
   const bread = new T.Group();
   const body = new T.Mesh(oval, crust);
   body.scale.set(.065, .032, .036);

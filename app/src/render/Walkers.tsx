@@ -1,3 +1,6 @@
+import type { Moment, Solo } from '../core/agenda';
+import { moodFor, type Needs } from '../core/needs';
+import { mealPose } from './meal';
 import { bakerTools, BreadOrder, releaseBatch, startBatch, stepBatch } from './baking';
 import { farmTools, GrainOrder, startFarm, stepFarm, stopFarm } from './grain';
 import { approachTree, crewYaw, setTreePhase, TreeTrip } from './treeTrip';
@@ -112,7 +115,7 @@ function makeRng(seed: number): () => number {
 type Encounter = Participant & { batch?: NonNullable<ReturnType<typeof startBatch>>; farming?: NonNullable<ReturnType<typeof startFarm>>; actor?: THREE.Object3D; fishing?: number; carrying?: boolean; unload?: Unload; inside: boolean; chat: number; until: number; ready: number; moving: boolean; reply: boolean; away?: boolean };
 type Crowd = Map<number, Encounter>;
 
-function Walker({ map, seed, occupied, crowd, home }: { home?: Placed; crowd: Crowd; map: StadMap; seed: number; occupied: Map<string, number> }) {
+function Walker({ map, seed, occupied, crowd, home, needs, moment }: { moment?: Moment; needs?: Needs | null; home?: Placed; crowd: Crowd; map: StadMap; seed: number; occupied: Map<string, number> }) {
   const gltf = useModel('teun');
   const { obj, mixer, sit, stride, bubble } = useMemo(() => {
     const o = resident(gltf.scene, seed === 2);
@@ -122,6 +125,9 @@ function Walker({ map, seed, occupied, crowd, home }: { home?: Placed; crowd: Cr
     return { obj: o, mixer: m, sit, stride, bubble: speechBubble(o) };
   }, [gltf, seed]);
 
+  const diner = needs?.people[seed - 1];
+  const mood = diner && needs ? moodFor(diner, needs) : undefined;
+  const meal = useMemo(() => mealPose(obj), [obj]);
   const bakery = useMemo(() => bakerTools(obj, seed === 2), [obj, seed]);
   const tools = useMemo(() => farmTools(obj, seed === 2), [obj, seed]);
   const gear = useMemo(() => tackle(obj, seed === 2), [obj, seed]);
@@ -213,6 +219,7 @@ function Walker({ map, seed, occupied, crowd, home }: { home?: Placed; crowd: Cr
     if (person) person.moving = false;
     const dt = Math.min(rawDt, 0.1);
     g.visible = (!!w || !!home || !!person?.trip) && !person?.away;
+    meal.update(diner);
     gear.hide();
     tools.hide();
     bakery.hide();
@@ -223,9 +230,9 @@ function Walker({ map, seed, occupied, crowd, home }: { home?: Placed; crowd: Cr
     }
     if (person?.trip) {
       const trip = person.trip;
-      if (stepTrip(person, dt, SPEED)) {
+      if (stepTrip(person, dt, needs ? .34 : SPEED)) {
         stride?.play();
-        mixer.update(dt);
+        mixer.update(needs ? dt * .34 / SPEED : dt);
       } else {
         stride?.stop();
         sit(trip.bend, trip.goal.height || trip.original.height || 0.058);
@@ -251,8 +258,24 @@ function Walker({ map, seed, occupied, crowd, home }: { home?: Placed; crowd: Cr
       g.position.copy(seat.feet);
       g.rotation.y = seat.yaw;
       sit(2.5 + 1.4 * Math.sin(clock.elapsedTime * 0.85 + seed * 2.4), seat.height);
-      converse(obj, clock.elapsedTime, seed === 2);
-      bubble(clock.elapsedTime, seed === 2, camera.zoom, true);
+      if (meal.eat(dt)) return;
+      if (mood) {
+        const shiver = mood === 'koud' ? .055 * Math.sin(clock.elapsedTime * 31) : 0;
+        obj.getObjectByName('Hoofd')?.rotateX(.26 + .04 * Math.sin(clock.elapsedTime * 3));
+        obj.getObjectByName('Borst')?.rotateZ(shiver);
+        for (const side of ['L', 'R']) {
+          obj.getObjectByName('Bovenarm' + side)?.rotateX(-.4 + shiver);
+          obj.getObjectByName('Onderarm' + side)?.rotateX(mood === 'koud' ? -.9 : -.35);
+        }
+        bubble(clock.elapsedTime + seed * .8, seed === 2, camera.zoom, true, 0, mood);
+      } else if (!needs || moment === 'samen') {
+        const t = clock.elapsedTime * (needs ? .72 : 1);
+        converse(obj, t, seed === 2);
+        bubble(t, seed === 2, camera.zoom, true, 0, needs ? 'lief' : undefined);
+      } else if (moment === (seed === 1 ? 'teun' : 'lotte')) {
+        obj.getObjectByName('Hoofd')?.rotateZ(.12 * Math.sin(clock.elapsedTime * 2.4));
+        bubble(clock.elapsedTime * .68, seed === 2, camera.zoom, true, 0, 'muziek');
+      }
       return;
     }
     if (!w) return;
@@ -397,6 +420,7 @@ function Walker({ map, seed, occupied, crowd, home }: { home?: Placed; crowd: Cr
   return (
     <group ref={group} name={`Bewoner-${seed}`} visible={false}>
       <primitive object={obj} />
+      <primitive object={meal.rig} />
       <primitive object={bakery.rig} />
       <primitive object={tools.rig} />
       <primitive object={gear.rig} />
@@ -405,11 +429,11 @@ function Walker({ map, seed, occupied, crowd, home }: { home?: Placed; crowd: Cr
 }
 
 export type Orders = {
-  command: BreadOrder | GrainOrder | { order: Order } | { order: 'Vissen'; id: string; deliver: () => void } | null;
+  command: BreadOrder | GrainOrder | { order: Order } | { order: 'Vissen'; id: string; solo?: Solo; deliver: () => void } | null;
   finishOrder: (error?: string) => void;
 };
 
-export function Walkers({ tree, map, command, finishOrder, work = null, settle = false }: { tree?: TreeTrip; map: StadMap; work?: WorkTarget | null;
+export function Walkers({ needs, moment, tree, map, command, finishOrder, work = null, settle = false }: { moment?: Moment; needs?: Needs | null; tree?: TreeTrip; map: StadMap; work?: WorkTarget | null;
   /** Spel: geen doelloos rondzwerven; tussen het vissen, klussen en slapen door zitten ze bij het vuur. */
   settle?: boolean } & Orders) {
   const crowd = useMemo<Crowd>(() => new Map(), []);
@@ -487,8 +511,8 @@ export function Walkers({ tree, map, command, finishOrder, work = null, settle =
       finishOrder();
       return;
     }
-    if (!active.current && !job.current.phase && first.trip?.returning) {
-      if (pair.every(p => p.trip?.settled)) for (const p of pair) p.trip = undefined;
+    if (!active.current && !job.current.phase && pair.some(p => p.trip?.returning)) {
+      if (pair.every(p => !p.trip || p.trip.settled)) for (const p of pair) p.trip = undefined;
       return;
     }
     if (tree && tree.phase !== 'alone') {
@@ -498,7 +522,7 @@ export function Walkers({ tree, map, command, finishOrder, work = null, settle =
       if (tree.phase === 'walking') currentTree.current = tree;
       return;
     }
-    if (active.current?.order === 'Vissen' && !started.current && first.trip?.returning) started.current = map;
+    if (active.current?.order === 'Vissen' && !started.current && pair.some(p => p.trip?.returning)) started.current = map;
     if (followWork(map, pair, work, job.current)) {
       if (active.current) {
         active.current = started.current = null;
@@ -530,11 +554,11 @@ export function Walkers({ tree, map, command, finishOrder, work = null, settle =
       } else if (command.order === 'Vissen') {
         const plan = fishingPlan(map, [standingOn(first), standingOn(second)], command.id);
         if (!plan) {
-          finishOrder('Zorg voor een vrije oever en een bereikbare plek naast de voedselkraam.');
+          finishOrder('Zorg dat de vissteiger en de voedselopslag bereikbaar zijn.');
           return;
         }
         fishing.current = plan;
-        assignRoutes(map, pair, plan.routes, plan.water);
+        assignRoutes(map, pair, plan.routes, plan.water, command.solo);
       } else if (!assignOrder(map, pair, command.order)) {
         finishOrder(command.order === 'Kampvuur' ? 'Geen kampvuur bereikbaar voor allebei.' : 'Geen gezamenlijke plek bereikbaar.');
         return;
@@ -546,37 +570,40 @@ export function Walkers({ tree, map, command, finishOrder, work = null, settle =
         p.until = 0;
       }
     }
-    if (!first.trip?.settled || !second.trip?.settled) return;
-    if (first.trip.returning) {
+    const solo = active.current?.order === 'Vissen' ? active.current.solo : undefined;
+    const leader = solo === 2 ? second : first;
+    if (!leader.trip?.settled || (!solo && !second.trip?.settled)) return;
+    if (leader.trip.returning) {
       for (const p of pair) p.trip = undefined;
       const waiting = farm.current && !farm.current.plan.delivery;
       farm.current = null;
       active.current = started.current = null;
-      finishOrder(waiting ? 'Het graan is rijp. Maak een voedselkraam bereikbaar om te oogsten.' : undefined);
+      finishOrder(waiting ? 'Het graan is rijp. Maak een voedselopslag bereikbaar om te oogsten.' : undefined);
       return;
     }
     if (batch.current && active.current?.order === 'Bakken') {
       stepBatch(map, pair, batch.current, active.current, Math.min(rawDt, .1));
-      if (first.trip.returning) batch.current = started.current = null;
+      if (leader.trip.returning) batch.current = started.current = null;
       return;
     }
     if (farm.current && active.current?.order === 'Graan') {
       stepFarm(map, pair, active.current, farm.current, Math.min(rawDt, .1));
-      if (first.trip.returning) started.current = null;
+      if (leader.trip.returning) started.current = null;
       return;
     }
     const plan = fishing.current;
     if (plan && active.current?.order === 'Vissen') {
-      if (first.carrying) {
-        const elapsed = (first.unload?.seconds ?? 0) + Math.min(rawDt, .1);
+      const anglers = solo ? [leader] : pair;
+      if (leader.carrying) {
+        const elapsed = (leader.unload?.seconds ?? 0) + Math.min(rawDt, .1);
         if (elapsed < UNLOAD_SECONDS) {
-          pair.forEach((p, i) => {
+          anglers.forEach((p, i) => {
             p.unload ??= unloadTarget(map.items.get(plan.id)!, i);
             p.unload.seconds = elapsed;
           });
           return;
         }
-        for (const p of pair) {
+        for (const p of anglers) {
           p.unload = undefined;
           p.carrying = false;
           goBack(p);
@@ -586,15 +613,15 @@ export function Walkers({ tree, map, command, finishOrder, work = null, settle =
         // De voorraadwijziging verandert geen enkele looproute.
         started.current = null;
       } else {
-        const t = (first.fishing ?? 0) + Math.min(rawDt, .1);
-        first.fishing = second.fishing = t;
+        const t = (leader.fishing ?? 0) + Math.min(rawDt, .1);
+        for (const p of anglers) p.fishing = t;
         if (t >= FISH_SECONDS) {
-          for (const p of pair) {
+          for (const p of anglers) {
             p.fishing = undefined;
             p.carrying = true;
           }
-          assignRoutes(map, pair, [plan.delivery, plan.delivery], plan.stall);
-          approachCrate(pair, map.items.get(plan.id)!);
+          assignRoutes(map, pair, [plan.delivery, plan.delivery], plan.stall, solo);
+          approachCrate(pair, map.items.get(plan.id)!, undefined, solo);
         }
       }
       return;
@@ -611,7 +638,7 @@ export function Walkers({ tree, map, command, finishOrder, work = null, settle =
   return (
     <group>
       {Array.from({ length: count }, (_, i) => (
-        <Walker key={i} map={map} seed={i + 1} crowd={crowd} occupied={occupied} home={home} />
+        <Walker key={i} moment={moment} needs={needs} map={map} seed={i + 1} crowd={crowd} occupied={occupied} home={home} />
       ))}
     </group>
   );

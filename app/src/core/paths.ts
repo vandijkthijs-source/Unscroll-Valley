@@ -62,7 +62,7 @@ export function hexLine(a: Hex, b: Hex): Hex[] {
     if (dx > dy && dx > dz) rx = -ry - rz;
     else if (dy > dz) ry = -rx - rz;
     else rz = -rx - ry;
-    out.push({ q: rx, r: rz });
+    out.push({ q: rx || 0, r: rz || 0 }); // Math.round kan -0 opleveren
   }
   return out;
 }

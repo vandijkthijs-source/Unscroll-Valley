@@ -41,10 +41,7 @@ export function PathPreview({ map, tool, hover }: { map: StadMap; tool: Tool; ho
       const extra: Job[] = [];
       if (tool.kind === 'padleg' && hover) {
         const plan = pathPlan(map, tool.from, hover);
-        if ('tiles' in plan) {
-          plan.tiles.forEach((h, i) => extra.push({ kind: 'pad', at: h, from: i ? plan.tiles[i - 1] : tool.from }));
-          if (plan.door) extra.push({ kind: 'pad', at: plan.tiles[plan.tiles.length - 1] ?? tool.from, to: plan.door });
-        }
+        if ('jobs' in plan) extra.push(...plan.jobs);
       }
       const planned = plannedPaths(map, extra);
       base = planned.map;

@@ -2,6 +2,8 @@ import { useState } from 'react';
 import { Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { ITEMS, ITEM_TYPE_IDS, ItemCategory } from '../core/catalog';
+import type { StadMap } from '../core/map';
+import { BuildDock, type Discovery } from './BuildDock';
 import { formatTime } from '../state/energy';
 import { Tool } from '../state/sandbox';
 import { ITEM_ICONS, TERRAIN_ICONS } from './icons';
@@ -71,6 +73,7 @@ function hint(tool: Tool): string {
     case 'route':
       return 'Tik op een vertrekpunt en dan op een bestemming.';
     case 'item':
+      if (tool.type === 'vistent') return 'Op gras naast water';
       return 'Sleep en laat los. Tik met een tweede vinger om te draaien.';
     case 'verplaats':
       return 'Sleep naar een nieuwe plek en laat los. Op dezelfde plek loslaten stopt.';
@@ -88,6 +91,10 @@ type Props = {
   onRotate: () => void;
   bottomInset: number;
   /** Boskamp: gespaarde rusttijd, wat elk gereedschap kost, en terug naar het kampvuur. */
+  discovery?: Discovery;
+  onHeight?: (height: number) => void;
+  map?: StadMap;
+  totalMinutes?: number;
   energy?: number;
   costOf?: (tool: Tool) => number;
   onDone?: () => void;
@@ -95,11 +102,15 @@ type Props = {
   tools?: boolean;
 };
 
-export function ToolPanel({ tool, placeRotation, onTool, onRotate, bottomInset, energy, costOf, onDone, tools = true }: Props) {
-  const [tab, setTab] = useState<Tab>(tools ? 'terrein' : 'gebouw');
-  const list = entries(tab, tools);
+export function ToolPanel(props: Props) {
+  return props.tools === false ? <BuildDock {...props} /> : <LabPanel {...props} />;
+}
+
+function LabPanel({ tool, placeRotation, onTool, onRotate, bottomInset, energy, costOf, onDone }: Props) {
+  const [tab, setTab] = useState<Tab>('terrein');
+  const list = entries(tab, true);
   const showRotate = tool.kind === 'item' || tool.kind === 'verplaats';
-  const tabs = tools ? TABS : TABS.filter((t) => t.id !== 'werk' && t.id !== 'terrein');
+  const tabs = TABS;
 
   return (
     <View style={[styles.panel, { paddingBottom: 10 + bottomInset }]}>
@@ -109,9 +120,7 @@ export function ToolPanel({ tool, placeRotation, onTool, onRotate, bottomInset, 
             <Text style={styles.energyText}>⏳ {formatTime(energy)}</Text>
           </View>
         )}
-        <Text style={styles.hint} numberOfLines={1}>
-          {hint(tool)}
-        </Text>
+        <Text style={styles.hint} numberOfLines={1}>{hint(tool)}</Text>
         {showRotate && (
           <Pressable
             onPress={onRotate}
@@ -129,7 +138,7 @@ export function ToolPanel({ tool, placeRotation, onTool, onRotate, bottomInset, 
         )}
       </View>
 
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.items}>
+      <ScrollView key={tab} horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.items}>
         {list.map((e) => {
           const active = sameTool(e.tool, tool);
           return (

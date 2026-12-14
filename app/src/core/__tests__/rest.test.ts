@@ -5,11 +5,9 @@ import {
   START_PROGRESS,
   clampMinutes,
   clampRoundMinutes,
-  pauseAt,
-  pausesIn,
-  restedMinutes,
   deserializeProgress,
   fireStage,
+  loadCampProgress,
   nextUnlock,
   pileStage,
   serializeProgress,
@@ -85,10 +83,17 @@ describe('wat je ziet en wat vrijkomt', () => {
   });
 
   it('bouwplannen komen vrij met de totale rusttijd', () => {
-    expect(unlockedPlans(0).map((p) => p.type)).toEqual(['houtstapel', 'lindenhuisje']);
-    expect(nextUnlock(0)?.type).toBe('brug');
+    expect(unlockedPlans(0).map((p) => p.type)).toEqual(['voedsel', 'houtstapel', 'steenstapel', 'veldbloemen', 'struweel_els']);
+    expect(nextUnlock(0)?.type).toBe('jonge_eik');
+    expect(nextUnlock(0, 'gebouw')?.type).toBe('kampvuur');
+    expect(nextUnlock(15, 'natuur')?.type).toBe('jonge_linde');
     const r = settle(startRound({ ...START_PROGRESS, totalMinutes: 100 }, 0, 25), map(), 25 * MIN);
-    expect(r.progress.result!.unlocked).toEqual(['brug']);
+    expect(r.progress.result!.unlocked).toEqual(['kampvuur']);
+    const spent = deserializeProgress(serializeProgress({ ...r.progress, energy: 0 }));
+    expect(unlockedPlans(spent.totalMinutes).map(p => p.type)).toContain('kampvuur');
+    expect(nextUnlock(spent.totalMinutes, 'gebouw')?.type).toBe('brug');
+    expect(nextUnlock(960)).toBeUndefined();
+    expect(unlockedPlans(960).map(p => p.type)).not.toContain('lindenhuisje');
   });
 });
 
@@ -105,29 +110,16 @@ describe('opslag', () => {
   });
 });
 
-describe('rustdag met pauzes', () => {
-  it('één pauze per 2 uur, gelijk verdeeld; pauzes tellen niet als rust', () => {
-    expect(pausesIn(480, 10).map(p => p.start)).toEqual([91, 187, 283, 379]);
-    expect(pausesIn(480)).toEqual([]);
-    expect(pausesIn(100, 15)).toEqual([]);
-    expect(restedMinutes(480, 10)).toBe(440);
-    expect(restedMinutes(480, 15, 100)).toBe(89);
-    expect(clampRoundMinutes(15 * 60)).toBe(900);
-    expect(clampRoundMinutes(9999)).toBe(MAX_ROUND_MINUTES);
-  });
-
-  it('een ronde van 8 uur met 4 pauzes levert 8 uur op: pauzes horen bij het focusvenster', () => {
-    const p = startRound(START_PROGRESS, 0, 480, 1 / 60, 15);
-    const done = settle(p, map(), 480 * 1000);
-    expect(done.settled).toBe(true);
-    expect(done.progress.totalMinutes).toBe(480);
-    expect(done.progress.result).toMatchObject({ rested: 480, energy: 480 });
-    expect(done.progress.energy).toBe(480);
-    expect(pauseAt(p.round!, 100)).toEqual({ now: true, start: 89, length: 15 });
-    expect(pauseAt(p.round!, 50)).toEqual({ now: false, start: 89, length: 15 });
-    const back = deserializeProgress(serializeProgress(p));
-    expect(back.round).toMatchObject({ minutes: 480, pause: 15 });
-  });
+it('herstelt een oude ronde zonder pauzes en telt de hele duur', () => {
+  expect(clampRoundMinutes(900)).toBe(900);
+  expect(clampRoundMinutes(9999)).toBe(MAX_ROUND_MINUTES);
+  const old = startRound(START_PROGRESS, 0, 480, 1);
+  const restored = deserializeProgress(serializeProgress({ ...old, round: { ...old.round!, ...{ pause: 15 } } }));
+  expect(restored.round).toEqual({ start: 0, minutes: 480, secondsPerMinute: 1 });
+  expect(settle(restored, map(), 479999).settled).toBe(false);
+  const done = settle(restored, map(), 480000);
+  expect(done.progress.result).toMatchObject({ rested: 480, energy: 480 });
+  expect(done.progress.energy).toBe(480);
 });
 
 describe('focustijd telt precies', () => {
@@ -136,5 +128,47 @@ describe('focustijd telt precies', () => {
     const done = settle(startRound({ ...START_PROGRESS, energy: 30 }, 0, 9 * 60 + 37, 1), m, 1e8).progress;
     expect(done.result?.stored).toBe(9 * 60 + 37);
     expect(done.energy).toBe(30 + 9 * 60 + 37);
+  });
+});
+
+it('geeft het testdorp eenmalig bouwtegoed zonder plannen vrij te spelen', () => {
+  const start = loadCampProgress(null, true);
+  expect(start).toMatchObject({ energy: 600, totalMinutes: 0 });
+  expect(unlockedPlans(start.totalMinutes)).toEqual(unlockedPlans(START_PROGRESS.totalMinutes));
+  expect(loadCampProgress(null, false)).toEqual(START_PROGRESS);
+  const empty = loadCampProgress(serializeProgress({ ...start, energy: 0 }), true);
+  expect(empty.energy ?? 0).toBe(0);
+  const after = settle(startRound(empty, 0, 30, 1), map(), 30000).progress;
+  expect(after.energy).toBe(30);
+  expect(after.result?.unlocked).toEqual(['jonge_eik']);
+  expect(loadCampProgress(serializeProgress(after), true).totalMinutes).toBe(30);
+});
+
+it('ontgrendelt de voedselketen en woning via hun eigen gebouwen', () => {
+  const start = field(4);
+  const storage = okMap(placeItem(start, 'voedsel', hex(0, 0)));
+  const farm = okMap(placeItem(storage, 'graanakker', hex(2, 0)));
+  const wood = okMap(placeItem(start, 'houtstapel', hex(1, 0)));
+  const types = (m: typeof start) => unlockedPlans(0, m).map(p => p.type);
+  expect(types(storage)).toEqual(expect.arrayContaining(['vistent', 'graanakker']));
+  expect(types(storage)).not.toContain('molen');
+  expect(types(farm)).toContain('molen');
+  expect(types(wood)).toContain('sprokkelhut');
+  expect(types(wood)).not.toContain('vistent');
+  expect(unlockedPlans(5000, start).some(p => p.requires)).toBe(false);
+});
+
+describe('de bakkerij komt na graan en molen', () => {
+  it('eerst graanakker, dan molen, dan bakkerij', () => {
+    const names = (m: ReturnType<typeof field>) => unlockedPlans(0, m).map((p) => p.type);
+    const base = field(5);
+    expect(names(base)).not.toContain('molen');
+    expect(names(base)).not.toContain('bakkerij');
+    // een afgebouwde graanakker (stadium 3) opent de molen
+    const withField = okMap(placeItem(base, 'graanakker', hex(0, 0), 0, 3));
+    expect(names(withField)).toContain('molen');
+    expect(names(withField)).not.toContain('bakkerij');
+    const withMill = okMap(placeItem(withField, 'molen', hex(3, 0), 0, 4));
+    expect(names(withMill)).toContain('bakkerij');
   });
 });

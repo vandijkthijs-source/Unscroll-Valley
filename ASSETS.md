@@ -11,6 +11,7 @@ Paden vanaf ~/Stadje/. Gebruik voor het hele dorp art/Stadje_Molenwaard_v03.blen
 | Teun | stadje_teun.blend en Teun.glb |
 | Kampvuur, drie brandstanden | Stadje_Kampvuur_v05.blend (app-export: export_assets.py -- kampvuur) |
 | Houtstapels klein, middel en groot | Stadje_Houtstapel_v01.blend (app-export: export_assets.py -- houtstapel) |
+| Steenstapel | Stadje_Steenstapel_v01.blend (npm run export-assets -- steenstapel) |
 | Startscène | Stadje_Boskamp_v01.blend (kaart uit app/tools/export-boskamp.mjs plus kampvuur v04) |
 | Lindenhuisje, bouw, verbouwing en werklus | Stadje_Steiger_v05.blend |
 | Lindenhuisje in de app (zeven fase-GLB's) | Stadje_Steiger_v04.blend, export met `-- lindenhuisje` |

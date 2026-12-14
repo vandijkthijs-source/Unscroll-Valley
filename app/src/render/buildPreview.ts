@@ -3,6 +3,7 @@
  * (of afgebouwde) fase, met de bewoners aan het werk. Daarna staat het item weer zoals het was.
  * Alleen weergave: de kaart verandert niet.
  */
+import { isTree } from '../core/forest';
 import { ITEMS } from '../core/catalog';
 import { Placed, stageOf } from '../core/map';
 
@@ -34,8 +35,25 @@ export function stageAt(t: number, last: number): number | null {
   return t < last * STEP_SECONDS + HOLD_SECONDS ? last : null;
 }
 
+// Los van de opgeslagen fases voor vuur, voorraad en gewassen.
+let assemblies = new Map<string, Placed>();
+export const activeAssemblies = () => assemblies;
+
+export function startAssembly(item: Placed) {
+  if (ITEMS[item.type].work || isTree(item.type)) return;
+  assemblies = new Map(assemblies).set(item.id, { ...item });
+  notify();
+}
+
+export function finishAssembly(run: Placed) {
+  if (assemblies.get(run.id) !== run) return;
+  assemblies = new Map(assemblies);
+  assemblies.delete(run.id);
+  notify();
+}
+
 export function startBuildPreview(item: Placed) {
-  if (!ITEMS[item.type].stages || !ITEMS[item.type].work) return;
+  if (!ITEMS[item.type].stages || !ITEMS[item.type].work) return startAssembly(item);
   running = { id: item.id, start: clock(), last: finalStage(item) };
   timer ??= setInterval(() => {
     if (running && stageAt(clock() - running.start, running.last) === null) stopBuildPreview();

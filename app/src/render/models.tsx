@@ -1,10 +1,11 @@
+import { Assembly } from './Assembly';
 import { grainOnDisplay, stockedBread } from './baking';
 import { fieldBoundary } from '../core/grain';
 import { cropHeight, stockedGrain } from './grain';
 import { campfireModel } from './campfire';
 import { stockedFish } from './fishing';
 import { useFrame, useLoader } from '@react-three/fiber';
-import { useMemo, useRef, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
@@ -15,7 +16,8 @@ import { Hex, hexToPoint, pointToHex } from '../core/hex';
 import { Placed, StadMap, stageOf } from '../core/map';
 import { previewStage, showsWork, subscribeBuildPreview } from './buildPreview';
 import { crewState, subscribeWork } from './work';
-import { doorOpen, entrance, houseWithDoor } from './doors';
+import { doorOpen } from './doors';
+import { disposeStock, fieldEdges, staticModel, stockBatch, updateStock } from './staticBatch';
 import { MODEL_FILES, MODEL_META, ModelName } from './models.generated';
 
 type GLTFResult = { scene: THREE.Group; animations: THREE.AnimationClip[] };
@@ -80,7 +82,7 @@ function Wieken({ ghost, phase = 0 }: { ghost?: boolean; phase?: number }) {
   const meta = MODEL_META.molen_wieken;
   const rig = useMemo(() => {
     const src = prepare(gltf.scene);
-    const obj = ghost ? ghostOf(src).clone(true) : src.clone(true);
+    const obj = ghost ? ghostOf(src).clone(true) : staticModel(src, 'molen_wieken');
     const node = obj.children[0] ?? obj;
     return {
       obj,
@@ -132,22 +134,12 @@ export function ItemModel({ type, ghost, phase, item, map }: { map?: StadMap; it
   const rig = useMemo(() => {
     const src = prepare(gltf.scene);
     const base = type === 'kampvuur' ? campfireModel(src) : src;
-    const entry = entrance(type);
-    const obj = ghost ? ghostOf(base).clone(true) : entry ? houseWithDoor(base, entry) : base.clone(true);
+    const obj = ghost ? ghostOf(base).clone(true)
+      : type === 'kampvuur' ? base.clone(true) : staticModel(base, type, boundary);
     if (type === 'graanakker') {
-      // De rijen lopen door, ook als het hek van een buur andersom staat.
       obj.rotation.y = fieldAngle;
-      obj.traverse(o => {
-        const part = /^(Hek|Paal)_([0-5])_/.exec(o.name);
-        if (!part) return;
-        const bit = 1 << Number(part[2]);
-        o.visible = !!(boundary & bit) && (part[1] === 'Paal' || !(boundary & (bit << 6)));
-      });
+      if (ghost) fieldEdges(obj, boundary);
     }
-    const grain = grainCount ? stockedGrain(grainCount) : undefined;
-    if (grain) obj.add(grain);
-    if (breadCount) obj.add(stockedBread(breadCount));
-    if (fishCount) obj.add(stockedFish(fishCount));
     const hinge = obj.getObjectByName('Deurscharnier');
     // kampvuur: vlammen flakkeren elk op een eigen ritme om hun voet
     const flames: { node: THREE.Object3D; base: THREE.Vector3; turn: number; seed: number }[] = [];
@@ -157,13 +149,21 @@ export function ItemModel({ type, ghost, phase, item, map }: { map?: StadMap; it
       }
     });
     const crop = type === 'graanakker' ? obj.getObjectByName('Gewas_graan_rijp') : undefined;
-    return { obj, flames, hinge, crop, grain };
-  }, [gltf, ghost, phase, type, fishCount, grainCount, breadCount, fieldAngle, boundary]);
+    return { obj, flames, hinge, crop };
+  }, [gltf, ghost, phase, type, fieldAngle, boundary]);
+  const stock = useMemo(() => {
+    const grain = grainCount ? stockBatch(stockedGrain, grainCount) : undefined;
+    const bread = breadCount ? stockBatch(stockedBread, breadCount) : undefined;
+    const fish = fishCount ? stockBatch(stockedFish, fishCount) : undefined;
+    return { grain, bread, fish };
+  }, [grainCount, breadCount, fishCount]);
+  useEffect(() => () => {
+    disposeStock(stock.grain);
+    disposeStock(stock.bread);
+    disposeStock(stock.fish);
+  }, [stock]);
   useFrame(({ clock }, dt) => {
-    if (rig.grain && item) {
-      const shown = grainOnDisplay(item);
-      rig.grain.children.forEach((bundle, i) => { bundle.visible = i < shown; });
-    }
+    if (stock.grain && item) updateStock(stock.grain, grainOnDisplay(item));
     if (rig.crop && item) rig.crop.scale.setY(cropHeight(item));
     if (rig.hinge && item) {
       const target = doorOpen(item) ? Math.PI * 0.53 : 0;
@@ -180,6 +180,9 @@ export function ItemModel({ type, ghost, phase, item, map }: { map?: StadMap; it
   return (
     <group scale={def.scale ?? 1}>
       <primitive object={rig.obj} />
+      {stock.grain && <primitive object={stock.grain} />}
+      {stock.bread && <primitive object={stock.bread} />}
+      {stock.fish && <primitive object={stock.fish} />}
       {type === 'molen' && <Wieken ghost={ghost} phase={phase} />}
       {item && def.work && working && (
         type === 'brug' && map ? (
@@ -248,11 +251,12 @@ export function placedTransform(anchor: Hex, rotation: number) {
   };
 }
 
-export function PlacedItem({ item, map }: { item: Placed; map: StadMap }) {
+export function PlacedItem({ item, map, run }: { item: Placed; map: StadMap; run?: Placed }) {
   const t = placedTransform(item.anchor, item.rotation);
+  const model = <ItemModel item={item} map={map} type={item.type} phase={(item.anchor.q * 1.7 + item.anchor.r * 2.3) % (Math.PI * 2)} />;
   return (
     <group position={t.position} rotation={t.rotation}>
-      <ItemModel item={item} map={map} type={item.type} phase={(item.anchor.q * 1.7 + item.anchor.r * 2.3) % (Math.PI * 2)} />
+      {run ? <Assembly run={run}>{model}</Assembly> : model}
     </group>
   );
 }

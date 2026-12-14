@@ -1,3 +1,4 @@
+import { readVillage, type Village } from './village';
 /**
  * Rusten en progressie (zie docs/rusten-en-progressie.md en docs/taken-wachtrij.md).
  *
@@ -8,11 +9,11 @@
  *
  * Alles hier is puur: tijd komt binnen als getal (ms), de kaart als StadMap.
  */
-import { ItemTypeId } from './catalog';
+import { ITEMS, ItemTypeId } from './catalog';
 import { Cut, clearOldStumps } from './forest';
-import { StadMap } from './map';
-import { Needs, START_NEEDS, passMinutes, readNeeds, storeFish, syncPeople } from './needs';
-import { Blueprint, TaskKind, capacity, costOf, villagers, work, yieldOf } from './tasks';
+import { StadMap, isReady } from './map';
+import { Needs, needsOf, passMinutes, readNeeds, applyFood } from './needs';
+import { Blueprint, TaskKind, capacity, costOf, work, yieldOf } from './tasks';
 
 export const MIN_MINUTES = 5;
 /** Tot drie rondes op de rustcirkel (één ronde = 60 minuten). */
@@ -22,21 +23,55 @@ export const STEP_MINUTES = 5;
 /** Vaste klikpunten op de rustcirkel. */
 export const SNAP_MINUTES = [15, 25, 50] as const;
 
-/** Bouwplannen en vanaf hoeveel minuten totale rust ze vrijkomen. Prijzen staan in BALANS (core/tasks.ts). */
-export type Plan = { readonly type: ItemTypeId; readonly unlockAt: number };
+// Vrijspelen volgt alle afgeronde focusminuten. Bouwen kost apart tijd (state/energy).
+// Het Lindenhuisje en de trapgevel zijn uitsluitend via woningupgrades bereikbaar.
+export type Plan = { readonly type: ItemTypeId; readonly unlockAt: number; readonly requires?: ItemTypeId };
 
 export const PLANS: readonly Plan[] = [
+  { type: 'voedsel', unlockAt: 0 },
   { type: 'houtstapel', unlockAt: 0 },
-  { type: 'lindenhuisje', unlockAt: 0 },
-  { type: 'brug', unlockAt: 120 },
+  { type: 'steenstapel', unlockAt: 0 },
+  { type: 'vistent', unlockAt: 0, requires: 'voedsel' },
+  { type: 'graanakker', unlockAt: 0, requires: 'voedsel' },
+  { type: 'molen', unlockAt: 0, requires: 'graanakker' },
+  { type: 'sprokkelhut', unlockAt: 0, requires: 'houtstapel' },
+  { type: 'veldbloemen', unlockAt: 0 },
+  { type: 'struweel_els', unlockAt: 0 },
+  { type: 'jonge_eik', unlockAt: 15 },
+  { type: 'jonge_linde', unlockAt: 60 },
+  { type: 'kampvuur', unlockAt: 120 },
+  { type: 'struweel_linde', unlockAt: 180 },
+  { type: 'zwerfkeien', unlockAt: 240 },
+  { type: 'brug', unlockAt: 300 },
+  { type: 'els', unlockAt: 480 },
+  { type: 'linde', unlockAt: 540 },
+  { type: 'zomereik', unlockAt: 600 },
+  // eerst graan, dan de molen, dan pas de bakkerij
+  { type: 'bakkerij', unlockAt: 0, requires: 'molen' },
 ];
+
+export function planName(type: ItemTypeId): string {
+  return type === 'molen' ? 'Molen' : type === 'bakkerij' ? 'Bakkerij' : type === 'brug' ? 'Brug' : ITEMS[type].name;
+}
 
 export function planFor(type: ItemTypeId): Plan | undefined {
   return PLANS.find((p) => p.type === type);
 }
 
-export function unlockedPlans(totalMinutes: number): Plan[] {
-  return PLANS.filter((p) => totalMinutes >= p.unlockAt);
+export function buildPrerequisite(type: ItemTypeId, map?: StadMap): ItemTypeId | undefined {
+  const prerequisite = planFor(type)?.requires;
+  if (!prerequisite) return;
+  if (map) for (const i of map.items.values()) if (i.type === prerequisite && isReady(i)) return;
+  return prerequisite;
+}
+
+export function opensPlans(type: ItemTypeId, map?: StadMap): ItemTypeId[] {
+  return PLANS.filter(p => p.requires === type && buildPrerequisite(p.type, map))
+    .map(p => p.type);
+}
+
+export function unlockedPlans(totalMinutes: number, map?: StadMap): Plan[] {
+  return PLANS.filter(p => totalMinutes >= p.unlockAt && !buildPrerequisite(p.type, map));
 }
 
 /** Plannen die vrijkomen als het totaal van `before` naar `after` gaat. */
@@ -45,8 +80,9 @@ export function newlyUnlocked(before: number, after: number): Plan[] {
 }
 
 /** Het volgende plan dat nog vrij moet komen. */
-export function nextUnlock(totalMinutes: number): Plan | undefined {
-  return PLANS.filter((p) => p.unlockAt > totalMinutes).sort((a, b) => a.unlockAt - b.unlockAt)[0];
+export function nextUnlock(totalMinutes: number, tab?: 'gebouw' | 'natuur'): Plan | undefined {
+  return PLANS.find(p => p.unlockAt > totalMinutes &&
+    (!tab || (ITEMS[p.type].category === 'natuur' ? 'natuur' : 'gebouw') === tab));
 }
 
 export type Round = {
@@ -55,48 +91,20 @@ export type Round = {
   readonly minutes: number;
   /** 60 = echt; 1 = testmodus (1 minuut = 1 seconde); 1/60 = 1 uur per seconde. */
   readonly secondsPerMinute: number;
-  /** Lengte van elke pauze in minuten (10 of 15); geen = zonder pauzes. */
-  readonly pause?: number;
 };
 
 // ---------------------------------------------------------------------------
-// Een rustdag: van nu tot een gekozen tijd, met pauzes
+// Een rustdag: van nu tot een gekozen tijd
 
 /** Een ronde duurt hooguit een dag. */
 export const MAX_ROUND_MINUTES = 24 * 60;
-/** Eén pauze per zoveel minuten rust; pauzes kun je 10 of 15 minuten maken. */
-export const PAUSE_EVERY = 120;
-export const PAUSE_LENGTHS = [10, 15] as const;
-
 /** Geen afronding: een ronde eindigt precies op de gekozen tijd. */
 export function clampRoundMinutes(m: number): number {
   return Math.min(MAX_ROUND_MINUTES, Math.max(MIN_MINUTES, m));
 }
 
-/** Pauzes, gelijk verdeeld over de ronde: 8 uur met pauzes = 4 pauzes. Begin in minuten na de start. */
-export function pausesIn(minutes: number, pause?: number): { start: number; length: number }[] {
-  if (!pause) return [];
-  const n = Math.floor(minutes / PAUSE_EVERY);
-  return Array.from({ length: n }, (_, i) => ({ start: Math.round(((i + 1) * minutes) / (n + 1) - pause / 2), length: pause }));
-}
-
-/** Rustminuten tot `upTo` (standaard de hele ronde): de pauzes tellen niet mee. */
-export function restedMinutes(minutes: number, pause?: number, upTo = minutes): number {
-  let rested = Math.min(upTo, minutes);
-  for (const p of pausesIn(minutes, pause)) rested -= Math.max(0, Math.min(upTo, p.start + p.length) - p.start);
-  return Math.max(0, rested);
-}
-
-/** De pauze die nu loopt, of de volgende, in minuten na de start. */
-export function pauseAt(round: Round, elapsed: number): { now: boolean; start: number; length: number } | null {
-  for (const p of pausesIn(round.minutes, round.pause)) {
-    if (elapsed < p.start) return { now: false, ...p };
-    if (elapsed < p.start + p.length) return { now: true, ...p };
-  }
-  return null;
-}
-
 export type Progress = {
+  readonly village?: Village;
   /** Kap- en verkenminuten die nog geen hele taak vormden. */
   readonly forestMinutes?: number;
   /** Hout op de stapel. */
@@ -111,7 +119,7 @@ export type Progress = {
   readonly round: Round | null;
   /** Laatste afgeronde ronde, voor het "terug"-scherm; null als dat gezien is. */
   readonly result: RoundResult | null;
-  /** Honger, warmte en de bessenvoorraad van de bewoners (core/needs.ts). */
+  /** Honger en warmte van de bewoners (core/needs.ts). */
   readonly needs?: Needs;
 };
 
@@ -130,17 +138,22 @@ export type RoundResult = {
   readonly stored?: number;
   /** Vroeg gestopt: alleen wat af was telt. */
   readonly stopped?: boolean;
-  /** Minuten echt gerust (zonder pauzes). */
+  /** Minuten echt gerust. */
   readonly rested?: number;
   /** Vis gevangen en opgegeten. */
   readonly caught?: number;
   readonly fishEaten?: number;
-  /** Bessen geplukt en gegeten (porties). */
-  readonly picked?: number;
-  readonly eaten?: number;
+  readonly breadEaten?: number;
 };
 
 export const START_PROGRESS: Progress = { wood: 0, totalMinutes: 0, blueprints: [], nextBlueprint: 1, round: null, result: null };
+
+/** Testsaldo is eenmalig bouwtegoed, geen afgeronde focustijd. */
+export function loadCampProgress(text: string | null, testCamp: boolean): Progress {
+  if (testCamp && text === null) return { ...START_PROGRESS, energy: 10 * 60 };
+  return deserializeProgress(text);
+}
+
 
 export function clampMinutes(m: number): number {
   const stepped = Math.round(m / STEP_MINUTES) * STEP_MINUTES;
@@ -160,15 +173,10 @@ export function roundFraction(round: Round, now: number): number {
   return Math.min(1, Math.max(0, (now - round.start) / total));
 }
 
-export function startRound(progress: Progress, now: number, minutes: number, secondsPerMinute = 60, pause?: number): Progress {
+export function startRound(progress: Progress, now: number, minutes: number, secondsPerMinute = 60): Progress {
   if (progress.round) return progress;
-  const round: Round = { start: now, minutes: clampRoundMinutes(minutes), secondsPerMinute, ...(pause ? { pause } : {}) };
+  const round: Round = { start: now, minutes: clampRoundMinutes(minutes), secondsPerMinute };
   return { ...progress, round, result: null };
-}
-
-/** De behoeften van nu, met evenveel personen als er bewoners zijn. */
-export function needsOf(progress: Progress, map: StadMap): Needs {
-  return syncPeople(progress.needs ?? START_NEEDS, villagers(map));
 }
 
 /**
@@ -176,7 +184,7 @@ export function needsOf(progress: Progress, map: StadMap): Needs {
  * ook zijn; honger en kou drukken dat. `after - before` is het werk zonder behoeften
  * (minuten × bewoners), `done / full` het deel dat ze echt deden.
  */
-/** Elke minuut in het focusvenster telt, pauzes inbegrepen; honger en kou kosten geen tijd. */
+/** Elke minuut in het focusvenster telt; honger en kou kosten geen tijd. */
 export function forecast(progress: Progress, map: StadMap, minutes: number) {
   const res = work(map, progress.wood, progress.blueprints, minutes, true, progress.energy ?? 0);
   return {
@@ -211,15 +219,14 @@ export function settle(progress: Progress, map: StadMap, now: number): { progres
   const round = progress.round;
   if (!round || now < roundEnd(round)) return { progress, map, settled: false };
   const minutes = round.minutes;
-  const before = villagers(map);
   const res = work(clearOldStumps(map), progress.wood, progress.blueprints, minutes, true, progress.energy ?? 0);
-  const needs = passMinutes(needsOf(progress, map), map, minutes);
-  // elke minuut van het focusvenster telt, ook de pauzes; honger en kou kosten geen focustijd
+  const needs = passMinutes(needsOf(progress), map, minutes);
+  // elke minuut van het focusvenster telt; honger en kou kosten geen focustijd
   const rested = minutes;
   // elke gefocuste minuut komt er precies bij: van 9:00 tot 18:37 focussen is +9u37m
   const energy = Math.floor((progress.energy ?? 0) + minutes);
   // gevangen en opgegeten vis staat in de voedselkramen op de kaart
-  const nextMap = storeFish(res.map, needs.fish);
+  const nextMap = applyFood(res.map, needs.changes);
   const wood = Math.floor(res.wood);
   const cuts = [...res.cuts];
   const found = res.found.length;
@@ -230,27 +237,27 @@ export function settle(progress: Progress, map: StadMap, now: number): { progres
     map: nextMap,
     progress: {
       forestMinutes,
+      village: progress.village,
       wood,
       energy,
       totalMinutes,
       blueprints: res.queue,
       nextBlueprint: progress.nextBlueprint,
       round: null,
-      needs: syncPeople({ people: needs.needs.people, food: needs.needs.food }, villagers(nextMap)),
+      needs: { people: needs.needs.people },
       result: {
         minutes,
         energy: Math.floor(minutes),
         rested,
-        picked: Math.floor(needs.picked),
         caught: Math.floor(needs.caught),
         fishEaten: needs.fishEaten,
-        eaten: needs.eaten,
+        breadEaten: needs.breadEaten,
         wood: wood - progress.wood,
         completed: res.completed.map((d) => ({ kind: d.bp.kind, type: d.bp.type })),
         cuts,
         discovered: found,
         unlocked: newlyUnlocked(progress.totalMinutes, totalMinutes).map((x) => x.type),
-        newVillagers: villagers(nextMap) - before,
+        newVillagers: 0,
         stored: energy - (progress.energy ?? 0),
       },
     },
@@ -270,7 +277,6 @@ export function stopRound(progress: Progress, map: StadMap, now: number): { prog
   // alleen de afgemaakte taken nog eens uitvoeren: zo blijft de rest onaangeroerd
   const only = progress.blueprints.filter((b) => done.has(b.id));
   const res = work(map, progress.wood, only, elapsed, false, progress.energy ?? 0);
-  const before = villagers(map);
   // hout: wat de afgemaakte taken opleverden en kostten
   let wood = progress.wood;
   for (const b of only) {
@@ -294,7 +300,7 @@ export function stopRound(progress: Progress, map: StadMap, now: number): { prog
         cuts: res.cuts,
         discovered: res.found.length,
         unlocked: [],
-        newVillagers: villagers(res.map) - before,
+        newVillagers: 0,
         stopped: true,
       },
     },
@@ -319,11 +325,11 @@ export function liveWork(progress: Progress, map: StadMap, now: number) {
  * Met `burn` (minuten dat het vuur brandt, core/needs.ts) volgt het vuur de warmte:
  * fel tot halverwege, laag tot het opbrandt, daarna smeulend.
  */
-export function fireStage(round: Round | null, now: number, burn?: number): number {
+export function fireStage(round: Round | null, now: number, burn?: number, litAt = 0): number {
   if (!round) return 0;
   const f = roundFraction(round, now);
   if (burn === undefined) return f < 1 / 3 ? 0 : f < 2 / 3 ? 1 : 2;
-  const elapsed = f * round.minutes;
+  const elapsed = f * round.minutes - litAt;
   return elapsed < burn / 2 ? 0 : elapsed < burn ? 1 : 2;
 }
 
@@ -383,11 +389,11 @@ export function deserializeProgress(text: string | null): Progress {
             start: round.start,
             minutes: clampRoundMinutes(round.minutes),
             secondsPerMinute: round.secondsPerMinute > 0 ? round.secondsPerMinute : 60,
-            ...(isNum(round.pause) && round.pause > 0 ? { pause: round.pause } : {}),
           }
           : null,
       result: null,
       needs: readNeeds(raw.needs),
+      village: readVillage(raw.village),
     };
   } catch {
     return START_PROGRESS;

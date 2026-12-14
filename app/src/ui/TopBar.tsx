@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { CameraController } from '../render/camera';
@@ -5,6 +6,7 @@ import { Compass } from './Compass';
 import { UI } from './theme';
 
 type Props = {
+  compact?: boolean;
   topInset: number;
   canUndo: boolean;
   canRedo: boolean;
@@ -41,27 +43,34 @@ function RoundButton({
   );
 }
 
-export function TopBar({ topInset, canUndo, canRedo, onUndo, onRedo, onMenu, onFit, saveState, controller }: Props) {
+export function TopBar({ compact, topInset, canUndo, canRedo, onUndo, onRedo, onMenu, onFit, saveState, controller }: Props) {
+  const [open, setOpen] = useState(false);
   return (
-    <View style={[styles.bar, { top: topInset + 8 }]} pointerEvents="box-none">
-      <View style={styles.title}>
+    <View style={[compact ? styles.corner : styles.bar, { top: topInset + 8 }]} pointerEvents="box-none">
+      {!compact && <View style={styles.title}>
         <Text style={styles.titleText}>Unscroll Valley</Text>
         <Text style={styles.subtitle}>
           {saveState === 'bezig' ? 'opslaan…' : saveState === 'fout' ? 'niet opgeslagen' : 'opgeslagen'}
         </Text>
-      </View>
-      <View style={styles.group}>
+      </View>}
+      <View style={[styles.group, compact && styles.vertical]}>
+        {compact && <RoundButton label={open ? 'Sluiten' : 'Kaartknoppen'} glyph={open ? '×' : '☰'} onPress={() => setOpen(!open)} />}
+        {(!compact || open) && <>
         <RoundButton label="Ongedaan maken" glyph="↶" onPress={onUndo} disabled={!canUndo} />
         <RoundButton label="Opnieuw" glyph="↷" onPress={onRedo} disabled={!canRedo} />
         <Compass controller={controller} />
         <RoundButton label="Hele kaart in beeld" glyph="⤢" onPress={onFit} />
-        <RoundButton label="Kaartmenu" glyph="☰" onPress={onMenu} />
+        <RoundButton label="Kaartmenu" glyph={compact ? '⚙' : '☰'} onPress={() => { setOpen(false); onMenu(); }} />
+        </>}
       </View>
+      {compact && saveState === 'fout' && <Text style={{ color: UI.danger, backgroundColor: UI.paper }}>Opslaan mislukt</Text>}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
+  corner: { position: 'absolute', left: 8, alignItems: 'flex-start' },
+  vertical: { flexDirection: 'column', borderRadius: 25, padding: 2 },
   bar: {
     position: 'absolute',
     left: 12,

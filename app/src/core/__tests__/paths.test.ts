@@ -1,6 +1,6 @@
 import { connects, pathMask } from '../autotile';
 import { Dir, hex, Hex, neighbor, opposite } from '../hex';
-import { nextJob } from '../jobs';
+import { nextJob, plannedPaths } from '../jobs';
 import { WATER, connectorsOf, placeItem, placePath, setTerrain } from '../map';
 import { cut, dirTo, hexLine } from '../paths';
 import { deserializeMap, serializeMap } from '../serialize';
@@ -108,4 +108,88 @@ describe('paden met eigen verbindingen', () => {
     expect(pathMask(back.map, hex(0, 0))).toBe(pathMask(s.map, hex(0, 0)));
     expect(back.map.cells.get('1,0')?.links).toBe(s.map.cells.get('1,0')?.links);
   });
+
+  it('verlengen over een geplande of bestaande tegel heen houdt alle verbindingen', () => {
+    let s = initialState(grassField(4), true);
+    s = run(s, { type: 'apply', at: hex(0, 0) }, { type: 'startPath' }, { type: 'apply', at: hex(1, 0) },
+      { type: 'startPath' }, { type: 'apply', at: hex(1, 1) }, { type: 'startPath' }, { type: 'apply', at: hex(0, 1) });
+    // de lus sluiten terwijl alles nog klus is: (0,1) -> (0,0)
+    s = run(s, { type: 'startPath' }, { type: 'apply', at: hex(0, 0) });
+    const planned = plannedPaths(s.map).map;
+    expect(connects(planned, hex(0, 1), dirTo(hex(0, 1), hex(0, 0))!)).toBe(true);
+    s = work(s);
+    expect(linked(s, hex(0, 1), hex(0, 0))).toBe(true);
+    expect(linked(s, hex(0, 0), hex(0, 1))).toBe(true);
+    // en over een al gelegd stuk heen verlengen: (1,0) -> (3,0) via (2,0), dan terug naar (1,0)
+    s = run(s, { type: 'apply', at: hex(1, 0) }, { type: 'startPath' }, { type: 'apply', at: hex(3, 0) });
+    s = work(s);
+    expect(linked(s, hex(1, 0), hex(2, 0))).toBe(true);
+    expect(linked(s, hex(2, 0), hex(3, 0))).toBe(true);
+    expect(s.map.jobs).toBeUndefined();
+  });
+});
+
+describe('meerdere paden tegelijk', () => {
+  const a = hex(0, 0), b = hex(1, 0), c = hex(2, 0);
+  const line = () => run(initialState(grassField(4), true),
+    { type: 'apply', at: a }, { type: 'startPath' }, { type: 'apply', at: c });
+
+  it('rekent overlappende tegels één keer en bewaart de werkvolgorde', () => {
+    const s = line();
+    const more = reducer(s, { type: 'startPath' });
+    expect(more.map).toBe(s.map);
+    expect(pathPlan(more.map, c, hex(-1, 0))).toMatchObject({ newTiles: 1, jobs: [{ at: hex(-1, 0), from: a }] });
+    const overlap = reducer(more, { type: 'apply', at: a });
+    expect(overlap.map).toBe(s.map);
+    expect(overlap.tile).toBeNull();
+    const built = work(overlap);
+    expect(pathPlan(built.map, a, c)).toMatchObject({ newTiles: 0, jobs: [] });
+  });
+
+  it('houdt beide deuraansluitingen op één geplande tegel na opslaan', () => {
+    const left = placeItem(grassField(3), 'houtstapel', a, 0);
+    if (!left.ok) throw new Error(left.reason);
+    const right = placeItem(left.map, 'houtstapel', c, 0);
+    if (!right.ok) throw new Error(right.reason);
+    const s = run(initialState(right.map, true),
+      { type: 'apply', at: b }, { type: 'startPath' }, { type: 'apply', at: a },
+      { type: 'apply', at: b }, { type: 'startPath' }, { type: 'apply', at: c });
+    const saved = deserializeMap(serializeMap(s.map));
+    if (!saved.ok) throw new Error(saved.error);
+    const built = work(initialState(saved.map, true));
+    expect(linked(built, b, a)).toBe(true);
+    expect(linked(built, b, c)).toBe(true);
+    expect(built.map.jobs).toBeUndefined();
+  });
+
+  it('wist de eindring na oplevering of herstel, maar laat een andere selectie staan', () => {
+    const s = line();
+    expect(s.tile).toEqual(c);
+    expect(work(s).tile).toBeNull();
+    expect(work(reducer(s, { type: 'apply', at: hex(0, 1) })).tile).toEqual(hex(0, 1));
+    const undo = run(s, { type: 'startPath' }, { type: 'undo' });
+    expect(undo.tool.kind).toBe('kijk');
+    expect(undo.tile).toBeNull();
+    expect(reducer(s, { type: 'replaceMap', map: grassField(2) }).tile).toBeNull();
+  });
+
+  it('houdt een geplande tegel vrij en werkt een kruising met vier armen af', () => {
+    const s = line();
+    expect(placeItem(s.map, 'sprokkelhut', b, 0).ok).toBe(false);
+    const start = hex(1, -1), end = hex(1, 1);
+    const crossing = run(s, { type: 'apply', at: start }, { type: 'startPath' }, { type: 'apply', at: end });
+    const built = work(crossing);
+    for (const h of [a, c, start, end]) expect(linked(built, b, h)).toBe(true);
+    expect(built.map.jobs).toBeUndefined();
+  });
+});
+
+it('laat geen gele eindselectie achter als de laatste verbinding al af is', () => {
+  const a = hex(0, 0), b = hex(1, 0), c = hex(2, 0);
+  const old = work(run(initialState(grassField(3), true), { type: 'apply', at: b },
+    { type: 'startPath' }, { type: 'apply', at: c }));
+  const more = run(old, { type: 'apply', at: a }, { type: 'startPath' }, { type: 'apply', at: c });
+  expect(more.tile).toBeNull();
+  const built = work(more);
+  expect(linked(built, a, b) && linked(built, b, c)).toBe(true);
 });

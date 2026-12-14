@@ -78,11 +78,14 @@ export function assignOrder(map: StadMap, pair: [Participant, Participant], orde
  * Stuur het duo langs deze routes. Met `face` gaan ze naast elkaar staan met hun gezicht
  * naar die tegel (werken aan een taak, zie render/work.ts); anders tegenover elkaar.
  */
-export function assignRoutes(map: StadMap, pair: [Participant, Participant], routes: Hex[][], face?: Hex) {
+export function assignRoutes(map: StadMap, pair: [Participant, Participant], routes: Hex[][], face?: Hex, solo?: 1 | 2) {
   const positions = pair.map(p => p.group.position);
   const h = routes[0][routes[0].length - 1];
   const center = centerOf(map, h);
-  const camp = itemAt(map, h);
+  const destination = itemAt(map, h);
+  const dock = destination?.type === 'vistent';
+  const camp = destination?.type === 'kampvuur' ? destination : undefined;
+  if (dock) center.y = .035;
   const approaches = routes.map((path, i) => path.length < 2 ? positions[i] : centerOf(map, path[path.length - 2]));
   const shared = approaches[0].distanceTo(approaches[1]) < 0.01;
   // Houd bij een gedeelde toegang dezelfde loopvolgorde aan, ook op de terugweg.
@@ -94,7 +97,7 @@ export function assignRoutes(map: StadMap, pair: [Participant, Participant], rou
   const toward = facing && bearing(center, facing);
   const goals: Target[] = camp ? campSeats(h, camp.rotation) : toward !== undefined ? [-1, 1].map(s => ({
     feet: center.clone()
-      .addScaledVector(new THREE.Vector3(Math.sin(toward), 0, Math.cos(toward)), 0.16)
+      .addScaledVector(new THREE.Vector3(Math.sin(toward), 0, Math.cos(toward)), dock ? .49 : .16)
       .addScaledVector(new THREE.Vector3(Math.cos(toward), 0, -Math.sin(toward)), 0.11 * s),
     height: 0, yaw: toward,
   })) : [yaw, yaw + Math.PI].map(a => ({
@@ -105,6 +108,7 @@ export function assignRoutes(map: StadMap, pair: [Participant, Participant], rou
   const cost = (i: number) => goals[i].feet.distanceTo(arrivals[0]) + goals[1 - i].feet.distanceTo(arrivals[1]);
   if (cost(1) < cost(0)) goals.reverse();
   pair.forEach((p, i) => {
+    if (solo && solo !== i + 1) return;
     const path = routes[i], goal = goals[i], pos = positions[i].clone();
     const before = p.trip;
     const points: THREE.Vector3[] = [];
@@ -124,6 +128,21 @@ export function assignRoutes(map: StadMap, pair: [Participant, Participant], rou
     if (camp) {
       if (path.length > 1) points.push(beside(center, approaches[i], -lane));
       points.push(...aroundFire(center, points[points.length - 1] ?? pos, goal.feet));
+    }
+    if (dock) {
+      // Loop vanaf de zijkant langs het tentdoek en vervolgens over de planken.
+      const forwardDock = new THREE.Vector3(Math.sin(goal.yaw), 0, Math.cos(goal.yaw));
+      const across = new THREE.Vector3(Math.cos(goal.yaw), 0, -Math.sin(goal.yaw));
+      const sign = approaches[i].clone().sub(center).dot(across) < 0 ? -1 : 1;
+      points.push(center.clone().addScaledVector(across, sign * .35).addScaledVector(forwardDock, .12),
+        goal.feet.clone().addScaledVector(forwardDock, -.25));
+    }
+    const originItem = itemAt(map, path[0]);
+    if (originItem?.type === 'vistent' && !dock) {
+      const out = new THREE.Vector3(0,0,-1).applyAxisAngle(UP, originItem.rotation * Math.PI / 3);
+      const side = new THREE.Vector3(out.z,0,-out.x);
+      const sign = (points[0] ?? goal.feet).clone().sub(origin).dot(side) < 0 ? -1 : 1;
+      points.unshift(pos.clone().addScaledVector(out, -.25), origin.clone().addScaledVector(side, .35 * sign).addScaledVector(out, .12));
     }
     points.push(goal.feet);
     const same = pos.distanceTo(goal.feet) < 0.01;

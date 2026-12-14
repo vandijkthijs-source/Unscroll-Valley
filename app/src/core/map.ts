@@ -1,5 +1,6 @@
 import { ITEMS, ItemDef, ItemTypeId, GRASS_VARIANTS } from './catalog';
 import {
+  DIRS,
   Dir,
   Hex,
   addHex,
@@ -146,6 +147,26 @@ function describe(item: Placed): string {
 }
 
 /** Waarom mag dit item hier niet staan? null = het mag. */
+// Het model kijkt bij rotatie nul langs +Y, naar de tweede hexrand.
+export function dockWater(item: Pick<Placed, 'anchor' | 'rotation'>): Hex {
+  return neighbor(item.anchor, rotateDir(1, item.rotation));
+}
+
+export function dockRotation(map: StadMap, anchor: Hex, preferred: number): number | undefined {
+  for (const step of DIRS) {
+    const rotation = (preferred + step + 6) % 6;
+    const water = dockWater({ anchor, rotation });
+    if (isWater(map, water) && !itemAt(map, water)) return rotation;
+  }
+}
+
+function hasDock(map: StadMap, at: Hex) {
+  return DIRS.some(dir => {
+    const tent = itemAt(map, neighbor(at, dir));
+    return tent?.type === 'vistent' && hexKey(dockWater(tent)) === hexKey(at);
+  });
+}
+
 export function checkItemPlacement(
   map: StadMap,
   type: ItemTypeId,
@@ -154,6 +175,8 @@ export function checkItemPlacement(
   ignoreId?: string,
 ): string | null {
   const d = ITEMS[type];
+  if (type === 'vistent' && dockRotation(map, anchor, rotation) === undefined) return 'Zet het visserstentje op gras naast open water.';
+  if (type === 'brug' && hasDock(map, anchor)) return 'Hier ligt een vissteiger.';
   const candidate = { type, anchor, rotation };
   const cells = footprintOf(candidate);
   for (const h of cells) {
@@ -166,6 +189,7 @@ export function checkItemPlacement(
       return 'Een brug kan alleen over water.';
     }
     if (cell.path) return 'Hier ligt een pad. Haal dat eerst weg.';
+    if (map.jobs?.some(j => j.kind === 'pad' && hexKey(j.at) === hexKey(h))) return 'Hier is al een pad gepland.';
     const other = itemAt(map, h);
     if (other && other.id !== ignoreId) return `Deze plek is al bezet door ${describe(other)}.`;
     const resting = bridgesRestingOn(map, h).filter((b) => b.id !== ignoreId);
@@ -191,6 +215,7 @@ export function checkTerrainChange(map: StadMap, h: Hex, terrain: Terrain): stri
   if (!cell || cell.terrain.kind === terrain.kind) return null;
   const item = itemAt(map, h);
   if (item) return `Haal eerst ${describe(item)} weg.`;
+  if (terrain.kind === 'gras' && hasDock(map, h)) return 'Verplaats eerst het visserstentje.';
   if (terrain.kind === 'water') {
     if (cell.path) return 'Haal eerst het pad weg.';
     if (bridgesRestingOn(map, h).length > 0) return 'Hier rust een brug op.';
@@ -259,6 +284,7 @@ export function placeItem(
   rotation = 0,
   stage?: number,
 ): Result & { id?: string } {
+  if (type === 'vistent') rotation = dockRotation(map, anchor, rotation) ?? rotation;
   const rot = ((rotation % 6) + 6) % 6;
   const reason = checkItemPlacement(map, type, anchor, rot);
   if (reason) return fail(reason);
@@ -324,6 +350,10 @@ export function rotateItem(map: StadMap, id: string, steps = 1): Result {
   let firstReason: string | null = null;
   for (let i = 1; i < 6; i++) {
     const rotation = (((item.rotation + dir * i) % 6) + 6) % 6;
+    if (item.type === 'vistent' && dockRotation(map, item.anchor, rotation) !== rotation) {
+      firstReason = 'De steiger moet naar open water wijzen.';
+      continue;
+    }
     const reason = checkItemPlacement(map, item.type, item.anchor, rotation, id);
     if (!reason) {
       return ok(withItems(map, (items) => items.set(id, { ...item, rotation })));
@@ -337,6 +367,7 @@ export function rotateItem(map: StadMap, id: string, steps = 1): Result {
 export function moveItem(map: StadMap, id: string, anchor: Hex, rotation: number): Result {
   const item = map.items.get(id);
   if (!item) return fail('Dit item bestaat niet meer.');
+  if (item.type === 'vistent') rotation = dockRotation(map, anchor, rotation) ?? rotation;
   if (hexKey(item.anchor) === hexKey(anchor) && item.rotation === rotation) return ok(map, false);
   const reason = checkItemPlacement(map, item.type, anchor, rotation, id);
   if (reason) return fail(reason);
@@ -345,6 +376,7 @@ export function moveItem(map: StadMap, id: string, anchor: Hex, rotation: number
 
 /** Verwijder grond met alles wat erop staat of erop rust. */
 export function removeTerrain(map: StadMap, h: Hex): Result {
+  if (hasDock(map, h)) return fail('Verplaats eerst het visserstentje.');
   const key = hexKey(h);
   if (!map.cells.has(key)) return ok(map, false);
   const doomed = new Set<string>();

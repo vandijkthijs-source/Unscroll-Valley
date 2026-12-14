@@ -338,7 +338,7 @@ export function buildCell(map: StadMap, h: Hex, land: MeshData, water: MeshData)
     }
     return;
   }
-  if (item?.type === 'kampvuur' || item?.type === 'houtstapel') {
+  if (item?.type === 'kampvuur' || item?.type === 'houtstapel' || item?.type === 'steenstapel') {
     clearingGround(land, frame, item.rotation, pathMask(map, h));
     return;
   }

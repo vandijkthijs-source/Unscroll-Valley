@@ -21,8 +21,11 @@ export type Job =
   /** De verbinding tussen deze padtegel en de buur `to` doorknippen. */
   | { readonly kind: 'knip'; readonly at: Hex; readonly to: Hex };
 
+const sameHex = (a?: Hex, b?: Hex) => (a ? hexKey(a) : '') === (b ? hexKey(b) : '');
+/** Een padklus is per verbinding: een tweede aansluiting op dezelfde tegel (lus, overlap) blijft bewaard. */
 const same = (a: Job, b: Job) => a.kind === b.kind && hexKey(a.at) === hexKey(b.at)
-  && (a.kind !== 'knip' || (b.kind === 'knip' && hexKey(a.to) === hexKey(b.to)));
+  && (a.kind !== 'knip' || (b.kind === 'knip' && hexKey(a.to) === hexKey(b.to)))
+  && (a.kind !== 'pad' || (b.kind === 'pad' && sameHex(a.from, b.from) && sameHex(a.to, b.to)));
 
 /** Een klus erbij zetten. Dezelfde klus twee keer verandert niets. */
 export function addJob(map: StadMap, job: Job): Result {
@@ -54,17 +57,31 @@ function valid(map: StadMap, job: Job): boolean {
     return d !== null && connects(map, job.at, d);
   }
   if (job.change === 'pad') return cell.path;
+  // water blijft water (een oude klus uit een bewaard spel valt weg): alleen een brug brengt je erover
+  if (job.change === 'gras' && cell.terrain.kind === 'water') return false;
   return cell.terrain.kind !== job.change;
 }
 
+/**
+ * Een padklus wacht tot de tegel waar hij op aansluit zelf gelegd is, anders blijft één kant
+ * van de verbinding leeg (een lus sluiten, een stuk over geplande tegels heen verlengen).
+ */
+function blocked(map: StadMap, job: Job): boolean {
+  if (job.kind !== 'pad' || !job.from) return false;
+  const from = job.from;
+  return !cellAt(map, from)?.path && (map.jobs ?? []).some((j) => j.kind === 'pad' && hexKey(j.at) === hexKey(from) && valid(map, j));
+}
+
+const workable = (map: StadMap, j: Job) => valid(map, j) && !blocked(map, j);
+
 function nextJobAt(map: StadMap, at: Hex): Job | undefined {
   const here = (map.jobs ?? []).filter((j) => hexKey(j.at) === hexKey(at));
-  return here.find((j) => valid(map, j)) ?? here[0];
+  return here.find((j) => workable(map, j)) ?? here.find((j) => !valid(map, j));
 }
 
 /** De eerste klus die nog kan. */
 export function nextJob(map: StadMap): Job | undefined {
-  return (map.jobs ?? []).find((j) => valid(map, j));
+  return (map.jobs ?? []).find((j) => workable(map, j));
 }
 
 function withoutJob(map: StadMap, job: Job): StadMap {
@@ -98,9 +115,14 @@ export function workJob(map: StadMap, at: Hex, finish = false): Result & { done?
       if (!res.ok) return { ok: true, map: withoutJob(map, job), changed: true, done: true };
       next = startLinks(res.map, job.at);
     }
-    if (job.from) next = link(next, job.at, job.from);
-    if (job.to) next = link(next, job.at, job.to);
-    return { ok: true, map: withoutJob(next, job), changed: true, done: true };
+    // alle aansluitingen die voor deze tegel gepland staan in één keer
+    const mine = (map.jobs ?? []).filter((j) => j.kind === 'pad' && hexKey(j.at) === hexKey(job.at) && !blocked(map, j));
+    for (const j of mine) {
+      if (j.kind !== 'pad') continue;
+      if (j.from) next = link(next, j.at, j.from);
+      if (j.to) next = link(next, j.at, j.to);
+    }
+    return { ok: true, map: mine.reduce(withoutJob, next), changed: true, done: true };
   }
   const res =
     job.change === 'pad' ? removePath(map, job.at)
@@ -122,16 +144,22 @@ export function plannedPaths(map: StadMap, extra: readonly Job[] = []): { map: S
     const d = dirTo(h, toward);
     if (d !== null && cellAt(map, h)?.path) cells.push({ h, mask: 1 << d });
   };
-  for (const job of [...(map.jobs ?? []), ...extra]) {
-    if (job.kind !== 'pad') continue;
+  const pads = [...(map.jobs ?? []), ...extra].filter((j) => j.kind === 'pad');
+  // eerst alle tegels leggen, dan pas de verbindingen: een lus verwijst naar een tegel die later in de rij staat
+  const placed = new Set<string>();
+  for (const job of pads) {
     const cell = cellAt(next, job.at);
     if (!cell || cell.terrain.kind !== 'gras' || itemAt(next, job.at)) continue;
-    const fresh = !cellAt(map, job.at)?.path;
     if (!cell.path) {
       const res = placePath(next, job.at);
       if (!res.ok) continue;
       next = startLinks(res.map, job.at);
     }
+    placed.add(hexKey(job.at));
+  }
+  for (const job of pads) {
+    if (job.kind !== 'pad' || !placed.has(hexKey(job.at))) continue;
+    const fresh = !cellAt(map, job.at)?.path;
     if (job.from) {
       next = link(next, job.at, job.from);
       arm(job.from, job.at);
@@ -140,16 +168,23 @@ export function plannedPaths(map: StadMap, extra: readonly Job[] = []): { map: S
       next = link(next, job.at, job.to);
       if (!fresh) arm(job.at, job.to);
     }
-    if (fresh) cells.push({ h: job.at });
+    if (fresh && !cells.some((c) => c.mask === undefined && hexKey(c.h) === hexKey(job.at))) cells.push({ h: job.at });
     else if (job.from) arm(job.at, job.from);
   }
   return { map: next, cells };
 }
 
-/** Laat de padklus op deze tegel ook aansluiten op `to` (een gebouw); is er geen klus, dan komt er een. */
-export function jobTo(map: StadMap, at: Hex, to: Hex): StadMap {
-  const jobs = map.jobs ?? [];
-  const i = jobs.findIndex((j) => j.kind === 'pad' && hexKey(j.at) === hexKey(at));
-  if (i >= 0) return { ...map, jobs: jobs.map((j, k) => (k === i ? { ...j, to } as Job : j)) };
-  return { ...map, jobs: [...jobs, { kind: 'pad', at, to }] };
+/** Een al betaalde tegel kan ook het startpunt van een volgende lijn zijn. */
+export function hasPath(map: StadMap, at: Hex): boolean {
+  return !!cellAt(map, at)?.path || !!map.jobs?.some(j => j.kind === 'pad' && sameHex(j.at, at));
+}
+
+/** Een verbinding telt in beide richtingen, ook voordat de bewoners hem leggen. */
+export function hasConnection(map: StadMap, a: Hex, b: Hex): boolean {
+  const d = dirTo(a, b);
+  if (d === null) return false;
+  return connects(map, a, d) || !!map.jobs?.some(j => j.kind === 'pad' && (
+    (sameHex(j.at, a) && (sameHex(j.from, b) || sameHex(j.to, b))) ||
+    (sameHex(j.at, b) && (sameHex(j.from, a) || sameHex(j.to, a)))
+  ));
 }

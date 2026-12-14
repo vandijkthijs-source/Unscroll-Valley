@@ -61,16 +61,17 @@ export function unloadTarget(stall: Placed, index: number) {
 
 // Verleng de route vanaf de aangrenzende tegel tot aan de open kant van de kraam.
 // De beide voetenparen blijven buiten de vlonder, ook bij een diagonale aankomst.
-export function approachCrate(pair: [Participant, Participant], stall: Placed, centerX = crateX) {
+export function approachCrate(pair: [Participant, Participant], stall: Placed, centerX = crateX, solo?: 1 | 2) {
   const { u, v } = hexToPoint(stall.anchor);
   const origin = new T.Vector3(u, 0, -v);
   const angle = stallFront + stall.rotation * Math.PI / 3;
-  const local = pair.map(p => p.trip!.goal.feet.clone().sub(origin).applyAxisAngle(up, -angle));
+  const local = pair.map(p => (solo ? pair[solo - 1] : p).trip!.goal.feet.clone().sub(origin).applyAxisAngle(up, -angle));
   const side = local[0].z + local[1].z > 0 ? 1 : -1;
   const left = local[0].x < local[1].x ? 0 : 1;
   pair.forEach((p, i) => {
+    if (solo && i + 1 !== solo) return;
     const trip = p.trip!;
-    const x = centerX + (i === left ? -.081 : .107);
+    const x = solo ? centerX : centerX + (i === left ? -.081 : .107);
     const feet = new T.Vector3(x, PATH_HEIGHT, side * .328).applyAxisAngle(up, angle).add(origin);
     const yaw = angle + Math.atan2(centerX - x, -side * .27);
     trip.points.push(feet);
@@ -92,7 +93,7 @@ export function stockedFish(count: number) {
   return crate;
 }
 
-export const FISH_SECONDS = 7;
+export const FISH_SECONDS = 8.5;
 export function tackle(model: T.Object3D, second: boolean) {
   const rig = new T.Group(), gear = new T.Group(), fish = fishModel();
   rig.add(gear, fish);
@@ -119,11 +120,13 @@ export function tackle(model: T.Object3D, second: boolean) {
   const chest = model.getObjectByName('Borst')!;
   const head = model.getObjectByName('Hoofd')!;
   function pose(seconds: number, carrying: boolean, unload?: Unload) {
-    const t = Math.max(0, seconds - (second ? .54 : 0));
-    const cast = smooth(t, .36, 1.12);
-    const bite = smooth(t, 3.7, 4.12);
-    const lift = smooth(t, 4.14, 5.38);
-    const reach = smooth(t, 5.28, 6.32);
+    const t = Math.max(0, seconds - (second ? .86 : 0));
+    const cast = smooth(t, .45, 1.3);
+    const bite = smooth(t, 4.42, 4.75);
+    const lift = smooth(t, 4.8, 6.05);
+    const reach = smooth(t, 6.05, 7.3);
+    const nibble = smooth(t, 3.3, 4.2) * (1 - lift) * Math.sin(t * 18);
+    const tug = Math.sin(Math.PI * lift);
     const wind = Math.sin(Math.PI * smooth(t, 0, .88));
     rig.visible = true;
     gear.visible = !carrying && reach < 1;
@@ -135,9 +138,10 @@ export function tackle(model: T.Object3D, second: boolean) {
       arm.rotateX(-1.35 * extend);
       forearm.rotateX(-.87 * extend);
     } else if (!carrying) {
-      chest.rotateX(.1 * cast - .17 * lift + .07 * reach);
+      chest.rotateX(.15 * cast + .09 * bite - .26 * lift - .14 * tug);
+      chest.rotateY((second ? -1 : 1) * (.13 * wind + .19 * tug));
       arm.rotateX(-.6 - .35 * cast - .41 * wind - .3 * lift);
-      forearm.rotateX(-.56 - .25 * wind - .28 * lift);
+      forearm.rotateX(-.56 - .25 * wind - .28 * lift - .32 * tug);
       head.rotateX(.13 * cast + .04 * Math.sin(t * 3));
     }
     rig.worldToLocal(hand.getWorldPosition(grip));
@@ -159,20 +163,22 @@ export function tackle(model: T.Object3D, second: boolean) {
       }
       return;
     }
-    const angle = 1.12 + .84 * wind - .89 * cast + .98 * lift + .024 * Math.sin(t * 5);
-    tip.set(0, .53 * Math.sin(angle), .53 * Math.cos(angle)).add(grip);
+    const angle = 1.06 + .83 * wind - .79 * cast + .88 * lift + .27 * tug + .045 * nibble;
+    tip.set(0, .41 * Math.sin(angle), .41 * Math.cos(angle)).add(grip);
     link(rod, grip, tip);
-    const level = WATER_LEVEL - PATH_HEIGHT;
-    const bob = level + .012 + .008 * Math.sin(t * 6) - .035 * bite;
+    const level = WATER_LEVEL - .035;
+    const bob = level + .012 + .008 * Math.sin(t * 6) - .055 * bite + .017 * nibble;
     float.position.set(grip.x, T.MathUtils.lerp(tip.y - .1, bob, cast) + .28 * Math.sin(Math.PI * cast),
-      T.MathUtils.lerp(tip.z, .82, cast));
+      T.MathUtils.lerp(tip.z, .56, cast));
     float.position.lerp(hook.set(0, -.18, .04).add(tip), lift).lerp(grip, reach);
+    float.position.y += .14 * tug;
     cap.position.copy(float.position);
     cap.position.y += .02;
     link(line, tip, float.position);
+
     fish.position.copy(float.position);
     fish.position.y -= .06;
-    ring.position.set(grip.x, level + .004, .82);
+    ring.position.set(grip.x, level + .004, .56);
     ring.visible = cast === 1 && lift < .45;
     ring.scale.setScalar(.028 + .12 * ((t * (bite ? 2 : .8)) % 1));
   }

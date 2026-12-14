@@ -1,9 +1,12 @@
+import { missingPiles } from '../state/building';
+import { UpgradePiles } from './UpgradePiles';
+import { FOOD_LIMIT, roomFor } from '../core/fishing';
 /**
  * Zwevende knoppen bij het geselecteerde item: draaien (beide kanten op) en weghalen.
  * Bij een item met bouwfases komt er een regel bij om de fase terug of verder te zetten.
  * Volgt het item over het scherm als je schuift, zoomt, draait of kantelt.
  */
-import { useCallback, useSyncExternalStore } from 'react';
+import { useCallback, useState, useSyncExternalStore } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { TreeSite, isTree } from '../core/forest';
@@ -37,7 +40,8 @@ type Props = {
   /** Fases vrij verzetten (bouwlab). In het spel groeien fases alleen door te rusten. */
   stageControls?: boolean;
   /** Spel: een afgebouwd gebouw uitbouwen, voor zoveel rusttijd (minuten). */
-  upgrade?: { cost: number; onPress: () => void };
+  villageAction?: { label: string; press: () => void };
+  upgrade?: { name: string; cost: number; available: number; benefit: string; onPress: () => void };
 };
 
 const BAR_WIDTH = 148;
@@ -45,7 +49,8 @@ const BAR_HEIGHT = 48;
 const STAGE_HEIGHT = 40;
 const STAGE_WIDTH = 250;
 
-export function SelectionBar({ onBake, baking, onGrain, farming, onFish, fishing, onTree, controller, map, selected, onRotate, onStage, onRemove, onMove, removeCost, stageControls = true, upgrade, safeBottom = 0 }: Props) {
+export function SelectionBar({ villageAction, onBake, baking, onGrain, farming, onFish, fishing, onTree, controller, map, selected, onRotate, onStage, onRemove, onMove, removeCost, stageControls = true, upgrade, safeBottom = 0 }: Props) {
+  const [hint, setHint] = useState<string>();
   const item = selected ? map.items.get(selected) : undefined;
   const subscribe = useCallback((fn: () => void) => controller.onChange(fn), [controller]);
   // schermpositie als tekst, zodat React alleen bij echte verandering opnieuw tekent
@@ -63,10 +68,21 @@ export function SelectionBar({ onBake, baking, onGrain, farming, onFish, fishing
   const stages = stageControls && !grain ? def(item).stages : undefined;
   const stage = stageOf(item);
   const food = item.type === 'voedsel';
-  const height = BAR_HEIGHT + (stages || food || grain || mill ? STAGE_HEIGHT + 6 : 0);
+  const production = food || grain || mill;
+  const fishFull = food && !roomFor(item.food, 'vis', 1);
+  const grainFull = grain && stage === 3 && ![...map.items.values()].some(s => s.type === 'voedsel' && roomFor(s.food, 'graan'));
+  const house = !!upgrade && item.type !== 'brug';
+  const missing = house ? missingPiles(map, item.type) : [];
+  const height = BAR_HEIGHT + (house ? 31 : 0) + (stages || production ? STAGE_HEIGHT + 6 : 0);
   const tree = isTree(item.type) ? item.type : null;
-  const extra = (onMove ? 46 : 0) + (removeCost !== undefined ? 50 : 0);
-  const width = Math.max(food || grain || mill ? 290 : stages ? STAGE_WIDTH : 0, BAR_WIDTH + extra + (tree && onTree ? 96 : 0) + (upgrade ? 110 : 0));
+  const play = !tree && !stages;
+  const extra = (play || (tree && onTree && !stageControls) ? 46 : 0) + (onMove ? 46 : 0) + (removeCost !== undefined ? 50 : 0);
+  const barWidth = upgrade ? Math.min(controller.width - 16, villageAction ? 376 : 332)
+    : BAR_WIDTH + extra + (tree && onTree && stageControls ? 96 : 0) + (villageAction ? 86 : 0);
+  const width = Math.max(production && stageControls ? 290 : stages ? STAGE_WIDTH : 0, barWidth);
+  const short = !!upgrade && upgrade.available < upgrade.cost;
+  const blocked = short || missing.length > 0;
+  const requirement = missing.length ? 'Bouw eerst een ' + missing.join(' en een ') : '';
   const [x, y] = pos.split(',').map(Number);
   // onder het item, binnen het beeld
   const left = Math.min(Math.max(8, x - width / 2), controller.width - width - 8);
@@ -76,27 +92,52 @@ export function SelectionBar({ onBake, baking, onGrain, farming, onFish, fishing
 
   return (
     <View style={[styles.wrap, { left, top, width }]} accessibilityLabel={`${def(item).name} geselecteerd`}>
-      <View style={[styles.bar, { width: BAR_WIDTH + extra + (tree && onTree ? 96 : 0) + (upgrade ? 110 : 0) }]}>
+      <View style={[styles.bar, { width: barWidth }, !!upgrade && { gap: 4 }]}>
+        {play && <Button compact={!!upgrade} glyph="▶" label="Bekijk bouwen" onPress={() => startBuildPreview(item)} />}
         {tree && onTree && <>
           <Button glyph="🌱" label="Bekijk aanplant en groei" onPress={() => onTree({ ...item, type: tree }, true)} />
-          <Button glyph="▶" label="Bekijk houtkap" onPress={() => onTree({ ...item, type: tree }, false)} />
+          {stageControls && <Button glyph="▶" label="Bekijk houtkap" onPress={() => onTree({ ...item, type: tree }, false)} />}
         </>}
+        {villageAction && <Pressable accessibilityRole="button" accessibilityLabel="Baby verwelkomen" onPress={villageAction.press} style={[styles.upgrade, { paddingHorizontal: 6 }]}>
+          <Text style={styles.upgradeLabel}>{villageAction.label}</Text>
+        </Pressable>}
+        <Button compact={!!upgrade} glyph="↺" label="Linksom draaien" onPress={() => onRotate(1)} />
+        <Button compact={!!upgrade} glyph="↻" label="Rechtsom draaien" onPress={() => onRotate(-1)} />
+        {onMove && <Button compact={!!upgrade} glyph="✥" label="Verplaatsen" onPress={onMove} />}
         {upgrade && (
-          <Pressable accessibilityRole="button" accessibilityLabel={`Uitbouwen voor ${formatTime(upgrade.cost)} focustijd`} onPress={upgrade.onPress} style={({ pressed }) => [styles.upgrade, pressed && { opacity: 0.6 }]}>
-            <Text style={styles.upgradeLabel}>⬆ ⏳{formatTime(upgrade.cost)}</Text>
+          <Pressable accessibilityRole="button" accessibilityState={{ disabled: blocked }}
+            accessibilityLabel={requirement || `Naar ${upgrade.name}, ${upgrade.benefit}, ${formatTime(upgrade.cost)} focustijd`}
+            onHoverIn={() => setHint(item.id)} onHoverOut={() => setHint(undefined)}
+            onLongPress={() => setHint(item.id)} onPressOut={() => setHint(undefined)}
+            onPress={blocked ? () => setHint(hint === item.id ? undefined : item.id) : upgrade.onPress}
+            style={({ pressed }) => [styles.inlineUpgrade, blocked && { backgroundColor: UI.inkSoft }, pressed && styles.pressed]}>
+            <Text style={styles.upgradeLabel}>↑ {formatTime(upgrade.cost)}</Text>
           </Pressable>
         )}
-        <Button glyph="↺" label="Linksom draaien" onPress={() => onRotate(1)} />
-        <Button glyph="↻" label="Rechtsom draaien" onPress={() => onRotate(-1)} />
-        {onMove && <Button glyph="✥" label="Verplaatsen" onPress={onMove} />}
         {removeCost !== undefined ? (
           <Pressable accessibilityRole="button" accessibilityLabel={`Weghalen voor ${formatTime(removeCost)} focustijd`} onPress={onRemove} hitSlop={4}
-            style={({ pressed }) => [styles.remove, pressed && styles.pressed]}>
+            style={({ pressed }) => [styles.remove, !!upgrade && { minWidth: 64, paddingHorizontal: 5 }, pressed && styles.pressed]}>
             <Text style={styles.removeLabel}>🗑 {formatTime(removeCost)}</Text>
           </Pressable>
         ) : <Button glyph="✕" label="Weghalen" onPress={onRemove} danger />}
       </View>
-      {mill && (
+      {house && <View style={styles.requirements}>
+        <UpgradePiles missing={missing} />
+      </View>}
+      {upgrade && hint === item.id && (
+        <View pointerEvents="none" style={[styles.hint, top < 45 ? { top: height + 4 } : { bottom: height + 4 }]}>
+          <Text style={styles.hintText}>{requirement || upgrade.name}{!requirement && ' · ' + upgrade.benefit}{short && !requirement ? ` · Nog ${formatTime(upgrade.cost - upgrade.available)}` : ''}</Text>
+        </View>
+      )}
+      {!stageControls && production && (
+        <View style={styles.summary}>
+          <Text style={[styles.stage, { flex: 0 }]}>{food
+            ? `🐟 ${item.food?.vis ?? 0}/${FOOD_LIMIT.vis}   🌾 ${item.food?.graan ?? 0}/${FOOD_LIMIT.graan}   🍞 ${item.food?.brood ?? 0}/${FOOD_LIMIT.brood}`
+            : grain ? (farming ? '🌾 Aan het werk' : def(item).stages?.[stage].name)
+              : baking ? '🍞 Aan het bakken' : '🌾 2 graan  →  🍞 2 brood'}</Text>
+        </View>
+      )}
+      {stageControls && mill && (
         <View style={[styles.bar, { width: 290 }]}>
           <Text style={styles.stage}>2 graan → 2 brood</Text>
           <Pressable accessibilityRole="button" disabled={!onBake} onPress={() => onBake?.(item.id)}
@@ -105,27 +146,27 @@ export function SelectionBar({ onBake, baking, onGrain, farming, onFish, fishing
           </Pressable>
         </View>
       )}
-      {grain && (
+      {stageControls && grain && (
         <View style={[styles.bar, { width: 290 }]}>
           <Text style={styles.stage}>{stage + 1}/4 · {def(item).stages?.[stage].name}</Text>
-          <Pressable accessibilityRole="button" disabled={!onGrain} onPress={() => onGrain?.(item.id)}
+          <Pressable accessibilityRole="button" disabled={!onGrain || grainFull} onPress={() => onGrain?.(item.id)}
             style={[styles.upgrade, !onGrain && { opacity: .6 }]}>
-            <Text style={styles.upgradeLabel}>{farming ? 'Bezig…' : ['Zaaien', 'Verder', 'Verder', 'Oogsten'][stage]}</Text>
+            <Text style={styles.upgradeLabel}>{farming ? 'Bezig…' : grainFull ? 'Geen plek' : ['Zaaien', 'Verder', 'Verder', 'Oogsten'][stage]}</Text>
           </Pressable>
         </View>
       )}
-      {food && (
+      {stageControls && food && (
         <View style={[styles.bar, { width: 290 }]}>
           <Text style={styles.stage}>Vis {item.food?.vis ?? 0} · Graan {item.food?.graan ?? 0} · Brood {item.food?.brood ?? 0}</Text>
-          <Pressable accessibilityRole="button" disabled={!onFish} onPress={() => onFish?.(item.id)}
+          <Pressable accessibilityRole="button" disabled={!onFish || fishFull} onPress={() => onFish?.(item.id)}
             style={[styles.upgrade, !onFish && { opacity: .6 }]}>
-            <Text style={styles.upgradeLabel}>{fishing ? 'Bezig…' : 'Vissen'}</Text>
+            <Text style={styles.upgradeLabel}>{fishing ? 'Bezig…' : fishFull ? 'Vol' : 'Vissen'}</Text>
           </Pressable>
         </View>
       )}
       {stages && (
         <View style={[styles.bar, styles.stageBar]}>
-          {def(item).work && <Button glyph="▶" label="Bekijk bouwen" onPress={() => startBuildPreview(item)} />}
+          <Button glyph="▶" label="Bekijk bouwen" onPress={() => startBuildPreview(item)} />
           <Button glyph="‹" label="Fase terug" onPress={() => onStage(-1)} disabled={stage === 0} />
           <Text style={styles.stage} numberOfLines={1}>
             {stage + 1}/{stages.length} {stages[stage].name}
@@ -137,13 +178,14 @@ export function SelectionBar({ onBake, baking, onGrain, farming, onFish, fishing
   );
 }
 
-function Button({
+function Button({ compact,
   glyph,
   label,
   onPress,
   danger,
   disabled,
 }: {
+  compact?: boolean;
   glyph: string;
   label: string;
   onPress: () => void;
@@ -157,7 +199,7 @@ function Button({
       hitSlop={4}
       accessibilityRole="button"
       accessibilityLabel={label}
-      style={({ pressed }) => [styles.button, pressed && styles.pressed]}
+      style={({ pressed }) => [styles.button, compact && { width: 35 }, pressed && styles.pressed]}
     >
       <Text style={[styles.glyph, danger && { color: UI.danger }, disabled && { opacity: 0.3 }]}>{glyph}</Text>
     </Pressable>
@@ -165,6 +207,11 @@ function Button({
 }
 
 const styles = StyleSheet.create({
+  inlineUpgrade: { height: 40, paddingHorizontal: 12, borderRadius: 20, backgroundColor: UI.accent, justifyContent: 'center', alignItems: 'center' },
+  hint: { position: 'absolute', backgroundColor: UI.ink, paddingVertical: 6, paddingHorizontal: 10, borderRadius: 12 },
+  hintText: { color: UI.paper, fontSize: 12, fontWeight: '600' },
+  requirements: { backgroundColor: UI.paper, borderRadius: 13, paddingHorizontal: 8, paddingVertical: 2 },
+  summary: { backgroundColor: UI.paper, paddingHorizontal: 15, paddingVertical: 7, borderRadius: 16 },
   upgrade: { height: 40, paddingHorizontal: 12, borderRadius: 20, backgroundColor: UI.accent, alignItems: 'center', justifyContent: 'center' },
   upgradeLabel: { color: UI.paper, fontWeight: '900', fontSize: 14 },
   remove: { height: 40, minWidth: 88, paddingHorizontal: 10, borderRadius: 20, backgroundColor: UI.paperDim, alignItems: 'center', justifyContent: 'center' },

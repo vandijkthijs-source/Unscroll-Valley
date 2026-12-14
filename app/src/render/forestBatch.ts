@@ -9,31 +9,49 @@ export const SUN_OFFSET = new THREE.Vector3(-1.9, 8, 6.6);
 // Bak lokale transformaties en kleur in de geometrie, zonder de animatiebron te wijzigen.
 export function forestGeometry(scene: THREE.Group) {
   scene.updateMatrixWorld(true);
-  const position: number[] = [], normal: number[] = [], color: number[] = [], indices: number[] = [];
+  const meshes: ColoredMesh[] = [];
+  scene.traverse(node => { if ((node as THREE.Mesh).isMesh) meshes.push(node as ColoredMesh); });
+  return coloredGeometry(meshes);
+}
+
+export type ColoredMesh = THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>;
+
+export function coloredGeometry(meshes: ColoredMesh[], inverse?: THREE.Matrix4) {
+  let vertices = 0, indexCount = 0;
+  for (const { geometry: g } of meshes) {
+    vertices += g.attributes.position.count;
+    indexCount += g.index?.count ?? g.attributes.position.count;
+  }
+  const position = new Float32Array(vertices * 3);
+  const normal = new Float32Array(vertices * 3);
+  const color = new Float32Array(vertices * 3);
+  const indices = vertices <= 65535 ? new Uint16Array(indexCount) : new Uint32Array(indexCount);
+  let offset = 0, cursor = 0;
   const v = new THREE.Vector3();
-  scene.traverse(node => {
-    const mesh = node as THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>;
-    if (!mesh.isMesh) return;
+  const matrix = new THREE.Matrix4();
+  for (const mesh of meshes) {
+    if (inverse) matrix.multiplyMatrices(inverse, mesh.matrixWorld);
+    else matrix.copy(mesh.matrixWorld);
     const g = mesh.geometry;
-    const offset = position.length / 3;
     const rgb = mesh.material.color;
-    const normals = new THREE.Matrix3().getNormalMatrix(mesh.matrixWorld);
+    const normals = new THREE.Matrix3().getNormalMatrix(matrix);
     for (let i = 0; i < g.attributes.position.count; i++) {
-      v.fromBufferAttribute(g.attributes.position, i).applyMatrix4(mesh.matrixWorld);
-      position.push(v.x, v.y, v.z);
+      v.fromBufferAttribute(g.attributes.position, i).applyMatrix4(matrix);
+      v.toArray(position, (offset + i) * 3);
       v.fromBufferAttribute(g.attributes.normal, i).applyNormalMatrix(normals);
-      normal.push(v.x, v.y, v.z);
-      color.push(rgb.r, rgb.g, rgb.b);
+      v.toArray(normal, (offset + i) * 3);
+      rgb.toArray(color, (offset + i) * 3);
     }
     for (let i = 0; i < (g.index?.count ?? g.attributes.position.count); i++) {
-      indices.push(offset + (g.index ? g.index.getX(i) : i));
+      indices[cursor++] = offset + (g.index ? g.index.getX(i) : i);
     }
-  });
+    offset += g.attributes.position.count;
+  }
   const result = new THREE.BufferGeometry();
-  result.setAttribute('position', new THREE.Float32BufferAttribute(position, 3));
-  result.setAttribute('normal', new THREE.Float32BufferAttribute(normal, 3));
-  result.setAttribute('color', new THREE.Float32BufferAttribute(color, 3));
-  result.setIndex(indices);
+  result.setAttribute('position', new THREE.BufferAttribute(position, 3));
+  result.setAttribute('normal', new THREE.BufferAttribute(normal, 3));
+  result.setAttribute('color', new THREE.BufferAttribute(color, 3));
+  result.setIndex(new THREE.BufferAttribute(indices, 1));
   result.computeBoundingSphere();
   return result;
 }

@@ -31,7 +31,8 @@ export function tileChanges(map: StadMap, at: Hex, paths = false): TileAction[] 
   if (cell.path) return paths ? ['verder', 'knip', 'pad'] : ['pad'];
   // een geplande padtegel: daar kun je al vanaf verder plannen
   if (paths && map.jobs?.some((j) => j.kind === 'pad' && j.at.q === at.q && j.at.r === at.r)) return ['verder'];
-  if (cell.terrain.kind === 'water') return ['gras'];
+  // in het spel blijft water water: je steekt het over met een brug
+  if (cell.terrain.kind === 'water') return paths ? [] : ['gras'];
   return paths ? ['nieuwpad', 'water'] : ['water'];
 }
 

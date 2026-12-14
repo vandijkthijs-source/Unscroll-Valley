@@ -22,7 +22,7 @@ export const BALANS = {
   ploeg: 2,
   /** Bewoners waarmee je begint, en wat een af huis erbij geeft. */
   startBewoners: 2,
-  bewonersPerHuis: { sprokkelhut: 1, lindenhuisje: 2 } as Partial<Record<ItemTypeId, number>>,
+  bewonersPerHuis: { sprokkelhut: 1, lindenhuisje: 2, huis_trapgevel: 4 } as Partial<Record<ItemTypeId, number>>,
   /** Werk (bewonerminuten) en hout per bouwwerk. */
   bouwen: {
     lindenhuisje: { work: 30, wood: 15 },
@@ -347,9 +347,15 @@ export function moveForward(queue: readonly Blueprint[], id: string): Blueprint[
 // ---------------------------------------------------------------------------
 // Bewoners
 
+export function housingCapacity(item: Placed): number {
+  if (!isReady(item)) return 0;
+  if (item.type === 'lindenhuisje' && stageOf(item) === 6) return 3;
+  return BALANS.bewonersPerHuis[item.type] ?? 0;
+}
+
 export function villagers(map: StadMap): number {
   let n = BALANS.startBewoners;
-  for (const item of map.items.values()) if (isReady(item)) n += BALANS.bewonersPerHuis[item.type] ?? 0;
+  for (const item of map.items.values()) n += housingCapacity(item);
   return n;
 }
 

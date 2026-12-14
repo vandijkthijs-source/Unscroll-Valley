@@ -10,8 +10,28 @@ export function detailAt(zoom: number, previous?: Detail): Detail {
 }
 
 export const SHADOW_LAYER = 1;
-export const shadowSize = { near: 1536, middle: 1280, far: 1024 };
-export const shadowRate = { near: 30, middle: 20, far: 15 };
+export const shadowSize = { near: 1280, middle: 1024, far: 768 };
+const shadowRate = { near: 20, middle: 12, far: 8 };
+
+// De kaart ligt vast in wereldruimte. Kleine camerabewegingen veranderen de zon niet.
+export function shadowSchedule() {
+  let elapsed = 0, x = 0, y = 0, radius = 0;
+  let previous: Detail | undefined;
+  return (dt: number, level: Detail, u: number, v: number, half: number) => {
+    elapsed += dt;
+    const jump = previous !== level || Math.abs(half - radius) > radius * .1 ||
+      Math.hypot(u - x, v - y) > radius * .1;
+    const interval = 1 / shadowRate[level];
+    if (!jump && elapsed < interval - .00001) return false;
+    elapsed = jump ? 0 : Math.max(0, Math.min(dt, elapsed - interval, interval / 2));
+    previous = level;
+    x = u;
+    y = v;
+    radius = half;
+    return true;
+  };
+}
+
 export type TreeModels = Record<Detail, THREE.BufferGeometry>;
 
 export function treeModels(scene: THREE.Group): TreeModels {

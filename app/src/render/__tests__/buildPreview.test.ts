@@ -1,10 +1,13 @@
 import { existsSync } from 'fs';
 import { join } from 'path';
 
-import { ITEMS } from '../../core/catalog';
+import { isTree } from '../../core/forest';
+import { ITEM_TYPE_IDS, ITEMS } from '../../core/catalog';
 import { hex } from '../../core/hex';
 import { Placed } from '../../core/map';
 import {
+  activeAssemblies,
+  finishAssembly,
   HOLD_SECONDS,
   STEP_SECONDS,
   finalStage,
@@ -58,5 +61,31 @@ describe('bekijk bouwen', () => {
     for (const m of [...d.stages!.map((s) => s.model), d.work!.model, d.model]) {
       expect(existsSync(join(__dirname, '../../../assets/models', `${m}.glb`))).toBe(true);
     }
+  });
+});
+
+describe('opbouw zonder vaste fasemodellen', () => {
+  afterEach(() => activeAssemblies().forEach(finishAssembly));
+
+  it.each(ITEM_TYPE_IDS.filter(type => !isTree(type) && !ITEMS[type].work))(
+    '%s speelt opnieuw zonder opgeslagen fases te wijzigen', type => {
+      const item = Object.freeze({ ...huis(0), type, stage: (ITEMS[type].stages?.length ?? 1) - 1 });
+      startBuildPreview(item);
+      const first = activeAssemblies().get(item.id)!;
+      expect(first).toEqual(item);
+      expect(previewStage(item.id)).toBeNull();
+      startBuildPreview(item);
+      finishAssembly(first);
+      const second = activeAssemblies().get(item.id)!;
+      expect(second).toEqual(item);
+      finishAssembly(second);
+      expect(activeAssemblies().size).toBe(0);
+    });
+
+  it('laat twee bouwplekken onafhankelijk van elkaar afronden', () => {
+    startBuildPreview({ ...huis(0), type: 'molen' });
+    startBuildPreview({ ...huis(0), id: 'i2', type: 'voedsel' });
+    finishAssembly(activeAssemblies().get('i1')!);
+    expect([...activeAssemblies().keys()]).toEqual(['i2']);
   });
 });

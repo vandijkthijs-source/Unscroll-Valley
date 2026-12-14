@@ -118,6 +118,16 @@ def append_kampvuur():
     return specs
 
 
+def append_steenstapel():
+    path = os.path.join(APP, "..", "art", "Stadje_Steenstapel_v01.blend")
+    with bpy.data.libraries.load(path, link=False) as (src, dst):
+        dst.objects = [n for n in src.objects if n.startswith("Steenstapel •")]
+    stone, = dst.objects
+    SCENE.collection.objects.link(stone)
+    SCENE.view_layers[0].update()
+    return {"steenstapel": ([stone.name], (0, 0), -22, None)}
+
+
 def append_houtstapel():
     """Drie houtstapels (klein, middel, groot), elk op een eigen hex in het Molenwaard-raster.
 
@@ -305,7 +315,7 @@ def main():
 
     # "-- lindenhuisje kampvuur": alleen die groepen exporteren, de rest blijft zoals hij is
     args = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
-    groups = {"molen": append_molen, "index": lambda: {}, "voedsel": append_voedsel, "lindenhuisje": append_lindenhuisje, "kampvuur": append_kampvuur, "houtstapel": append_houtstapel}
+    groups = {"molen": append_molen, "index": lambda: {}, "voedsel": append_voedsel, "lindenhuisje": append_lindenhuisje, "kampvuur": append_kampvuur, "houtstapel": append_houtstapel, "steenstapel": append_steenstapel}
     for key, label in HUIZEN.items():
         groups[key] = lambda k=key, l=label: {k: huis_spec(SCENE, l)}
     if set(args) - groups.keys():

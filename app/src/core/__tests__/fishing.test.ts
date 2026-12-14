@@ -11,8 +11,17 @@ import { field, okMap } from './helpers';
 
 const fire = hex(0, 0), stall = hex(1, 0);
 
+function campWithDock() {
+  const camp = okMap(placeItem(forestCamp(), 'voedsel', stall));
+  for (const cell of neighbors(fire)) {
+    const placed = placeItem(camp, 'vistent', cell);
+    if (placed.ok && fishingPlan(placed.map, [fire, fire], itemAt(camp, stall)!.id)) return placed.map;
+  }
+  throw new Error('Geen plek voor een steiger');
+}
+
 it('vindt in het oorspronkelijke boskamp een oever en een losplek', () => {
-  const map = okMap(placeItem(forestCamp(), 'voedsel', stall));
+  const map = campWithDock();
   const plan = fishingPlan(map, [fire, fire], itemAt(map, stall)!.id)!;
   expect(plan).toBeTruthy();
   expect(isWater(map, plan.water)).toBe(true);
@@ -44,7 +53,7 @@ it('bewaart de voorraad per kraam, ook na laden en na een bouwactie terugdraaien
 });
 
 it('loopt in drie etappes van vuur naar water, kraam en eigen zitplek', () => {
-  const map = okMap(placeItem(forestCamp(), 'voedsel', stall));
+  const map = campWithDock();
   const plan = fishingPlan(map, [fire, fire], itemAt(map, stall)!.id)!;
   const seats = campSeats(fire, 0);
   function camper(i: number): Participant {
@@ -73,6 +82,7 @@ it('loopt in drie etappes van vuur naar water, kraam en eigen zitplek', () => {
 it('geeft bij gelijke afstand de voorkeur aan een aangelegd pad', () => {
   let map = okMap(placeItem(field(), 'voedsel', fire));
   map = okMap(setTerrain(map, hex(2, 0), WATER));
+  map = okMap(placeItem(map, 'vistent', hex(1, 0)));
   const path = hex(0, 1);
   map = okMap(placePath(map, path));
   const plan = fishingPlan(map, [stall, stall], 'i1')!;
@@ -113,4 +123,53 @@ it.each(DIRS)('legt de vis in de gedraaide kist, stand %i', rotation => {
       expect(orientation.angleTo(crate.children[i].getWorldQuaternion(new THREE.Quaternion()))).toBeLessThan(.0001);
     });
   }
+});
+
+it.each(DIRS)('draait de steiger naar waterkant %i en bewaart de plaats', d => {
+  const water = neighbor(fire, d);
+  expect(placeItem(field(), 'vistent', fire).ok).toBe(false);
+  const shore = okMap(setTerrain(field(), water, WATER));
+  const map = okMap(placeItem(shore, 'vistent', fire));
+  const tent = itemAt(map, fire)!;
+  expect((tent.rotation + 1) % 6).toBe(d);
+  const loaded = deserializeMap(serializeMap(map));
+  expect(loaded.ok && itemAt(loaded.map, fire)?.rotation).toBe(tent.rotation);
+  const pair: [Participant, Participant] = [{ group: new THREE.Group(), seated: 0 }, { group: new THREE.Group(), seated: 0 }];
+  assignRoutes(map, pair, [[fire], [fire]], water);
+  for (const p of pair) {
+    const feet = p.trip!.goal.feet.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), -tent.rotation * Math.PI / 3);
+    expect(feet.y).toBeCloseTo(.035);
+    expect(feet.z).toBeCloseTo(-.49);
+    expect(Math.abs(feet.x)).toBeCloseTo(.11);
+  }
+});
+
+it.each([1, 2] as const)('bewoner %i vist en levert één vis af terwijl de ander blijft zitten', solo => {
+  const map = campWithDock();
+  const shop = itemAt(map, stall)!;
+  const plan = fishingPlan(map, [fire, fire], shop.id)!;
+  const seats = campSeats(fire, 0);
+  const pair = seats.slice(0, 2).map(s => {
+    const group = new THREE.Group();
+    group.position.copy(s.feet);
+    group.rotation.y = s.yaw;
+    return { group, seated: s.height };
+  }) as [Participant, Participant];
+  const angler = pair[solo - 1], other = pair[2 - solo];
+  function arrive() {
+    for (let i = 0; i < 3000 && !angler.trip?.settled; i++) stepTrip(angler, 1/30, .34);
+    expect(angler.trip?.settled).toBe(true);
+    expect(other.trip).toBeUndefined();
+    expect(other.group.position).toEqual(seats[2 - solo].feet);
+  }
+  assignRoutes(map, pair, plan.routes, plan.water, solo);
+  arrive();
+  assignRoutes(map, pair, [plan.delivery, plan.delivery], plan.stall, solo);
+  approachCrate(pair, shop, undefined, solo);
+  arrive();
+  const end = reducer(initialState(map), { type: 'catchFish', id: shop.id, amount: 1 });
+  expect(end.map.items.get(shop.id)?.food?.vis).toBe(1);
+  goBack(angler);
+  arrive();
+  expect(angler.group.position.distanceTo(seats[solo - 1].feet)).toBeLessThan(.01);
 });

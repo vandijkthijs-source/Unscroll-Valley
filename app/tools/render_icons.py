@@ -24,7 +24,7 @@ from huizen import HUIZEN
 ITEMS = [
     "huis_trapgevel", "bakkerij", "molen", "brug", "zomereik", "els", "linde",
     "jonge_eik", "jonge_linde", "struweel_els", "struweel_linde", "zwerfkeien",
-    "veldbloemen", "graanakker", "kampvuur", "lindenhuisje", "voedsel", *HUIZEN,
+    "veldbloemen", "graanakker", "kampvuur", "lindenhuisje", "voedsel", "steenstapel", *HUIZEN,
 ]
 
 # kijkrichting van de app-camera, in Blender-assen (three (x, y, z) -> (x, -z, y))
@@ -152,7 +152,7 @@ def strip(name, hex_color, length, width, z):
 def main():
     os.makedirs(OUT, exist_ok=True)
     scene, cam = setup_scene()
-    if sys.argv[-1] in HUIZEN or sys.argv[-1] in ("voedsel", "graanakker", "molen"):
+    if sys.argv[-1] in HUIZEN or sys.argv[-1] in ("voedsel", "graanakker", "molen", "steenstapel"):
         scene.render.engine = "CYCLES"
         scene.cycles.samples = 12
         scene.cycles.use_denoising = False

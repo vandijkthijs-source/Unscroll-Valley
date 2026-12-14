@@ -31,11 +31,30 @@ const trees: Record<Tree, number> = {
 
 const matte = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: .88, side: THREE.DoubleSide });
 
-const Batch = memo(function Batch({ type, items }: { type: ItemTypeId; items: Placed[] }) {
+function russet(source: THREE.BufferGeometry) {
+  const geo = source.clone();
+  const colors = geo.attributes.color;
+  for (let i = 0; i < colors.count; i++) {
+    const g = colors.getY(i);
+    if (g > colors.getX(i) && g > colors.getZ(i)) {
+      colors.setXYZ(i, Math.min(1, g * 2.4), g * .65, g * .07);
+    }
+  }
+  return geo;
+}
+
+const Batch = memo(function Batch({ type, items, autumn }: { autumn?: boolean; type: ItemTypeId; items: Placed[] }) {
   const def = ITEMS[type];
   const source = isTree(type) ? trees[type] : MODEL_FILES[def.model as ModelName];
   const gltf = useLoader(GLTFLoader, source as unknown as string) as unknown as { scene: THREE.Group };
-  const levels = useMemo(() => isTree(type) ? treeModels(gltf.scene) : undefined, [type, gltf.scene]);
+  const levels = useMemo(() => {
+    if (!isTree(type)) return;
+    const trees = treeModels(gltf.scene);
+    return autumn ? { near: russet(trees.near), middle: russet(trees.middle), far: russet(trees.far) } : trees;
+  }, [type, gltf.scene, autumn]);
+  useEffect(() => () => {
+    if (autumn && levels) Object.values(levels).forEach(g => g.dispose());
+  }, [levels, autumn]);
   const geometry = useMemo(() => levels?.near ?? forestGeometry(gltf.scene), [levels, gltf.scene]);
   const batch = useMemo(() => forestBatch(geometry, matte, items, def.scale ?? 1, levels), [geometry, items, def.scale, levels]);
   useFrame(({ camera }) => batch.update(camera));
@@ -49,9 +68,9 @@ const Batch = memo(function Batch({ type, items }: { type: ItemTypeId; items: Pl
     <primitive object={batch.mesh} />
     {batch.caster && <primitive object={batch.caster} />}
   </>;
-}, (a, b) => a.type === b.type && a.items.length === b.items.length && a.items.every((item, i) => item === b.items[i]));
+}, (a, b) => a.autumn === b.autumn && a.type === b.type && a.items.length === b.items.length && a.items.every((item, i) => item === b.items[i]));
 
-export function Vegetation({ items }: { items: Placed[] }) {
+export function Vegetation({ items, autumn }: { autumn?: boolean; items: Placed[] }) {
   const groups = useMemo(() => {
     const byType = new Map<ItemTypeId, Placed[]>();
     for (const item of items) {
@@ -61,5 +80,5 @@ export function Vegetation({ items }: { items: Placed[] }) {
     }
     return [...byType];
   }, [items]);
-  return <>{groups.map(([type, list]) => <Batch key={type} type={type} items={list} />)}</>;
+  return <>{groups.map(([type, list]) => <Batch autumn={autumn} key={type} type={type} items={list} />)}</>;
 }

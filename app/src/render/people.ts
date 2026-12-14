@@ -53,3 +53,8 @@ export function subscribePerson(fn: () => void): () => void {
   listeners.add(fn);
   return () => listeners.delete(fn);
 }
+
+export function personAnchor(camera: CameraController, id: number, height = 0.39) {
+  const at = spots.get(id);
+  return at ? camera.project(at.x, -at.z, at.y + height) : null;
+}
