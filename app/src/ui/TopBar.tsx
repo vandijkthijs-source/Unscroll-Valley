@@ -45,7 +45,7 @@ export function TopBar({ topInset, canUndo, canRedo, onUndo, onRedo, onMenu, onF
   return (
     <View style={[styles.bar, { top: topInset + 8 }]} pointerEvents="box-none">
       <View style={styles.title}>
-        <Text style={styles.titleText}>Stadje</Text>
+        <Text style={styles.titleText}>Unscroll Valley</Text>
         <Text style={styles.subtitle}>
           {saveState === 'bezig' ? 'opslaan…' : saveState === 'fout' ? 'niet opgeslagen' : 'opgeslagen'}
         </Text>

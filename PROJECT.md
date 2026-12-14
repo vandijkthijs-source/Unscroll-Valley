@@ -1,4 +1,6 @@
-# Stadje
+# Unscroll Valley
+
+Voorheen Stadje. Open source: code MIT, art CC BY 4.0 (zie LICENSE en art/LICENSE.md).
 
 Nederlandse cozy citybuilder voor mobiel. De app is een interactieve bouwsandbox met Expo, TypeScript en React Three Fiber. De speler bouwt vrij op een hexraster.
 
@@ -9,4 +11,4 @@ Nederlandse cozy citybuilder voor mobiel. De app is een interactieve bouwsandbox
 - Molenwaard is de Blender-demonstratie met 11 × 11 hexen. Eevee, 3200 × 1984, 256 px per hexbreedte, 60 fps, 64 samples, transparante PNG, motion blur uit. Omgeving 480 frames, rook 240, Teuns retourwandeling 5280. Geen dubbel eindframe.
 - Bewegende onderdelen apart houden. Controleer anker, schaal, aansluitingen en animatielus.
 
-- Lokale Git-repository op main. Renders in tests/ en Blender-reservekopieën blijven lokaal.
+- Openbare repo github.com/vandijkthijs-source/Unscroll-Valley, branch main. Renders in tests/ en Blender-reservekopieën blijven lokaal.
